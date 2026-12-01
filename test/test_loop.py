@@ -208,8 +208,10 @@ class RunMission(unittest.TestCase):
     def test_a_server_error_stops_the_loop(self):
         w = FakeWorld("A", {}, missions.EMPTY)
         m = scripted([call("go_to", station="B")])
+        calls = []
 
         def model(messages):
+            calls.append(1)
             if m.seen:
                 raise RuntimeError("connection refused")
             return m(messages)
@@ -222,6 +224,43 @@ class RunMission(unittest.TestCase):
                         "stop should start with server_error (Q1.3 part 1)")
         self.assertIn("connection refused", r["stop"])
         self.assertEqual((len(r["steps"]), w.at), (1, "B"))
+        self.assertEqual(len(calls), 2, "after a server error, stop asking the "
+                         "model: break out of the loop (Q1.3 part 1)")
+
+    def test_cut_off_reply_gets_its_own_advice(self):
+        """Compare with an ordinary bad reply; no exact wording is required."""
+        sent = {}
+        for finish in ("length", "stop"):
+            replies = iter([('{"note": "' + "x" * 50, 100, finish),
+                            ('{"tool": "report", "args": {"text": "x"}}', 100, "stop")])
+            seen = []
+
+            def model(messages):
+                seen.append(messages)
+                return next(replies)
+            g1, g2 = self.no_guards()
+            with g1, g2:
+                direct("m", FakeWorld("A", {}, missions.EMPTY), model)
+            sent[finish] = seen[1][-1]["content"]
+        self.assertNotEqual(sent["length"], sent["stop"],
+                            "a reply cut off at the length limit (finish == "
+                            "\"length\") should get a different message from "
+                            "other bad replies (Q1.3 part 2)")
+
+    def test_result_message_format(self):
+        w = FakeWorld("A", {}, missions.EMPTY)
+        w.between = ("B", "C")  # as a CarWorld that stopped short
+        m = scripted([call("avoid", zone="south_center"), call("report", text="x")])
+        g1, g2 = self.no_guards()
+        with g1, g2:
+            r = direct("go there", w, m)
+        lines = m.seen[1][-1]["content"].split("\n")
+        self.assertTrue(lines[0].startswith("Result: "), "Q1.3 part 3 format")
+        self.assertEqual(json.loads(lines[0][len("Result: "):]),
+                         r["steps"][0]["result"],
+                         "the Result line should be json.dumps(result) (Q1.3 part 3)")
+        self.assertIn("Car at: {}.".format(loop.position(w)), lines[2],
+                      "Car at: should be position(world), not world.at (Q1.3 part 3)")
 
 class ParseReply(unittest.TestCase):
     """Q1.1: find the JSON object in a reply, or raise ValueError."""
@@ -378,6 +417,10 @@ class Execute(unittest.TestCase):
         self.assertIsNone(photo)
         self.assertEqual(self.w.log[-1]["args"]["speed"],
                          self.w.info["default_speed"])
+        w = renamed(default_speed=0.4)
+        loop.execute(w, "go_to", {"station": "B"})
+        self.assertEqual(w.log[-1]["args"]["speed"], 0.4,
+                         'a missing speed is world.info["default_speed"]')
 
     def test_zones(self):
         self.assertEqual(self.run_tool("avoid", zone="south_center")[0]["result"],
@@ -404,7 +447,8 @@ class Guards(unittest.TestCase):
     def test_refused_repeat_look_does_not_crash_split_mode(self):
         w = FakeWorld("A", {"A": {"sign_text": "ORANGE", "object_color": None}}, missions.EMPTY)
         r = loop.run_mission("m", w, scripted(
-            [call("look")] * 3 + [call("report", text="x")]), style="split")
+            [call("look")] * 3 + [call("report", text="x")]), style="split",
+            require_look=False)  # the look guard (Q2.3) would let the 3rd look through
         self.assertEqual(r["steps"][2]["result"]["result"], "error")
         self.assertEqual(r["stop"], "report")
 
@@ -455,6 +499,12 @@ class Guards(unittest.TestCase):
                                  call("report", text="lost")]))
         self.assertEqual(len(w.tools_called("go_to")), 1,
                          "after lost_pose no go_to should reach the car (Q2.2)")
+
+    def test_report_is_never_refused(self):
+        g, w = loop.Guards(require_look=False), FakeWorld("A", {}, missions.EMPTY)
+        for _ in range(loop.MAX_REPEATS + 2):
+            self.assertIsNone(g.refuse("report", {"text": "x"}, w),
+                              "report is never refused by the repeat guard (Q2.1)")
 
     def test_bad_arguments_do_not_crash_the_guards(self):
         """refuse and update see every call before execute rejects it."""
