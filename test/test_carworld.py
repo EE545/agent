@@ -232,7 +232,8 @@ class Loop(unittest.TestCase):
         w, _, _ = make()
         m = scripted([call("go_to", station="Z"), call("report", text="x")])
         r = direct("m", w, m)
-        self.assertEqual(r["steps"][0]["result"]["detail"], "unknown station")
+        self.assertEqual(r["steps"][0]["result"]["result"], "error")
+        self.assertEqual(w.tools_called("go_to"), [])
         self.assertIn("Stations: A, B, C", m.seen[0][0]["content"])
 
     def test_report_ends_the_mission_on_the_car(self):
@@ -271,7 +272,7 @@ class Loop(unittest.TestCase):
                       call("go_to", station="E"), call("report", text="x")])
         r = direct("m", w, m)
         self.assertEqual(len(w.tools_called("go_to")), 1)
-        self.assertIn("retryable false", r["steps"][2]["result"]["detail"])
+        self.assertEqual(r["steps"][2]["result"]["result"], "error")
 
     def test_guard_allows_the_go_to_after_zones_change(self):
         w, _, _ = make(failures={"E": ["no_path_always"]})
@@ -289,7 +290,7 @@ class Loop(unittest.TestCase):
         r = direct("m", w, m)
         self.assertEqual([e["args"]["station"] for e in w.tools_called("go_to")],
                          ["E", "B"])
-        self.assertIn("retryable false", r["steps"][2]["result"]["detail"])
+        self.assertEqual(r["steps"][2]["result"]["result"], "error")
 
     def test_guard_stops_all_driving_after_a_cancel(self):
         for outcome in ("cancelled", "link_lost"):
@@ -331,11 +332,21 @@ class Loop(unittest.TestCase):
                 return '{"note": "' + "x" * 50, 100, "length"
             return '{"tool": "report", "args": {"text": "x"}}', 100, "stop"
         loop.run_mission("m", w, model, style="direct")
-        self.assertIn("cut off", seen[1][-1]["content"])
+        # Compare with the message after an ordinary bad reply: a cut-off
+        # reply should get its own advice. No exact wording is required.
+        w2, _, _ = make()
+        plain = []
 
-    def test_retryable_rule_is_in_the_prompt(self):
-        self.assertIn('"retryable": false', loop.system_prompt(
-            "split", make()[0].info))
+        def model2(messages):
+            plain.append(messages)
+            if len(plain) == 1:
+                return '{"note": "' + "x" * 50, 100, "stop"
+            return '{"tool": "report", "args": {"text": "x"}}', 100, "stop"
+        loop.run_mission("m", w2, model2, style="direct")
+        self.assertNotEqual(seen[1][-1]["content"], plain[1][-1]["content"],
+                            "a reply cut off at the length limit (finish == "
+                            "\"length\") should get a different message from "
+                            "other bad replies (Q1.3 part 2)")
 
 
 if __name__ == "__main__":

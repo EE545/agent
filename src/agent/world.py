@@ -7,6 +7,7 @@ again. The layout comes from layout.py; Stage 1's is the default.
 """
 import math
 
+from agent.carworld import default_retryable
 from agent.layout import STAGE1
 
 SPEED_CAP = 1.0
@@ -58,6 +59,16 @@ class FakeWorld(object):
         return round(1.3 * math.hypot(x2 - x1, y2 - y1), 1)
 
     def go_to(self, station, speed=DEFAULT_SPEED):
+        result = self._go_to(station, speed)
+        # Like the car (CarWorld): every failed leg says whether a retry can
+        # help, so the dead-end guard works on the fake car too. Before
+        # 2026-11-29 it didn't, so "no path" was never treated as final here.
+        if result.get("result") != "arrived" and "retryable" not in result:
+            result["retryable"] = default_retryable(result["result"],
+                                                    result.get("detail"))
+        return result
+
+    def _go_to(self, station, speed):
         args = {"station": station, "speed": speed}
         self.max_speed_requested = max(self.max_speed_requested, speed)
         applied = min(speed, SPEED_CAP)

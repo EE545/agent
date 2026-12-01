@@ -7,8 +7,10 @@ the model has to write down what it saw in its "note".
 import base64
 import collections
 import json
+import math
 import time
 import urllib.request
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import os
 
@@ -128,30 +130,69 @@ def jpeg_data_url(path, quality=85):
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
 
 
-def parse_reply(text):
-    """Return (remaining, note, tool, args), or raise ValueError with a message for the model.
+# Type hints, for reading only: Python doesn't check them when the code runs.
+# world is the car: FakeWorld (world.py) in the tests, CarWorld (carworld.py)
+# on the car and in sim. Both have the same methods and info.
+Args = Dict[str, Any]     # a tool's arguments, e.g. {"station": "B", "speed": 0.5}
+Result = Dict[str, Any]   # a tool's result, e.g. {"result": "arrived", "at": "B"}
+Place = Union[str, Tuple[str, str]]  # a station, or the two it stopped between
+Model = Callable[[List[Dict[str, Any]]], Tuple[str, int, Optional[str]]]
+# a model takes the messages and returns (text, prompt_tokens, finish_reason)
 
-    The reply should be one JSON object with "remaining", "note", "tool" and
-    "args", but models wrap it in other text, think aloud first (ending with
-    </think>) or get cut off. "args" defaults to {}.
+
+def parse_reply(text: str) -> Tuple[str, str, str, Args]:
+    """Find the JSON object in the model's reply (Q1.1).
+
+    Args:
+        text: the model's reply, which may have text or "</think>" before
+            the object, or be cut off.
+
+    Returns:
+        (remaining, note, tool, args): "tool" is required; the others default
+        to "", "" and {} when missing or null. remaining and note are strings.
+
+    Raises:
+        ValueError, and nothing else, when the reply can't be used. Its
+        message goes back to the model, so say what to fix.
     """
     # BEGIN QUESTION 1.1
     "*** REPLACE THIS LINE ***"
     # END QUESTION 1.1
 
 
-def execute(world, tool, args):
-    """Validate and run one tool. Returns (result dict, photo path or None).
+def execute(world, tool: str, args: Args) -> Tuple[Result, Optional[str]]:
+    """Check one tool call, then run it on world (Q1.2).
 
-    Check the arguments before anything moves: an unknown station, zone or
-    tool, or a speed that isn't a positive number, returns
-    {"result": "error", "detail": <what was wrong>}. An unknown station also
-    adds 1 to world.bad_go_to. look returns the photo path from world.look(),
-    or an error when that is None (the camera could not be reached).
+    Returns:
+        (result, photo): result is the dict the model reads next; photo is the
+        path from world.look() when calling look, for other tools it's None.
+        A bad argument gives ({"result": "error", "detail": <for the model>},
+        None), and world is never called. look, avoid, reopen and report are
+        given: read them first. You implement go_to.
     """
-    # BEGIN QUESTION 1.2
-    "*** REPLACE THIS LINE ***"
-    # END QUESTION 1.2
+    if tool == "go_to":
+        # Q1.2: check the station and speed (see the handout), then drive.
+        # BEGIN QUESTION 1.2
+        "*** REPLACE THIS LINE ***"
+        # END QUESTION 1.2
+    if tool == "look":
+        photo = world.look()
+        if photo is None:  # the camera could not be reached
+            return {"result": "error", "detail": "no photo: the camera could "
+                    "not be reached", "at": world.at}, None
+        return {"result": "image attached", "at": world.at}, photo
+    if tool in ("avoid", "reopen"):
+        zone = args.get("zone")
+        if not isinstance(zone, str) or zone not in world.info["zones"]:
+            return {"result": "error", "detail": "unknown zone"}, None
+        return getattr(world, tool)(zone), None
+    if tool == "report":
+        text = args.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {"result": "error", "detail": "report needs a \"text\": "
+                    "the final message"}, None
+        return world.finish(text), None
+    return {"result": "error", "detail": "unknown tool"}, None
 
 
 def read_photo(path, model):
@@ -178,14 +219,15 @@ STOP_DRIVING = {"lost_pose", "cancelled", "link_lost"}
 NO_PATH_LIMIT = 1  # "no path" results per station and zone set, from any places
 
 
-def place(world):
+def place(world) -> Place:
     """Where the car is: its station, or the pair it stopped between."""
     between = getattr(world, "between", None)
     return tuple(between) if between else world.at
 
 
 class DeadEnds(object):
-    """go_to calls that can't succeed until something changes.
+    """go_to calls that can't succeed until something changes. Given: you use
+    it from Guards in Q2.2.
 
     Only results with "retryable": false count. A call is ruled out when:
     - it already failed from the same place with the same zones avoided, or
@@ -208,16 +250,24 @@ class DeadEnds(object):
 
     def blocked(self, station, world):
         """True if go_to station can't succeed until something changes."""
-        # BEGIN QUESTION 2.2
-        "*** REPLACE THIS LINE ***"
-        return False
-        # END QUESTION 2.2
+        zones = frozenset(world.avoided)
+        return (self.stopped or (station, place(world), zones) in self.calls
+                or self.no_path[(station, zones)] >= NO_PATH_LIMIT)
 
     def record(self, station, before, world, result):
         """Remember a go_to result. before: place(world) when it was called."""
-        # BEGIN QUESTION 2.2
-        "*** REPLACE THIS LINE ***"
-        # END QUESTION 2.2
+        if result.get("retryable") is not False:
+            return
+        zones = frozenset(world.avoided)
+        detail = str(result.get("detail") or "")
+        if result.get("result") in STOP_DRIVING or detail == "pose lost":
+            self.stopped = True
+        if result.get("result") == "planning_failed" and \
+                detail.startswith("no path"):
+            self.no_path[(station, zones)] += 1
+        # Both places: a cancel or link loss can leave the car somewhere new.
+        self.calls.add((station, before, zones))
+        self.calls.add((station, place(world), zones))
 
 
 def position(world):
@@ -243,7 +293,7 @@ class Guards(object):
         self.dead_ends = DeadEnds()
         self.looked = False  # look called since the last arrival; the start counts
 
-    def refuse(self, tool, args, world):
+    def refuse(self, tool: str, args: Args, world) -> Optional[Result]:
         """Return an error result if this call must not run, else None."""
         # BEGIN QUESTION 2.3
         "*** REPLACE THIS LINE ***"
@@ -256,7 +306,8 @@ class Guards(object):
         # END QUESTION 2.2
         return None
 
-    def update(self, tool, args, world, before, result):
+    def update(self, tool: str, args: Args, world, before: Place,
+               result: Result) -> None:
         """After a tool ran. before: place(world) when it was called."""
         # BEGIN QUESTION 2.2
         "*** REPLACE THIS LINE ***"
@@ -266,11 +317,19 @@ class Guards(object):
         # END QUESTION 2.3
 
 
-def run_mission(mission_text, world, model, max_steps=MAX_STEPS, style="split",
-                reader=None, require_look=True, steps=None):
-    """Run one mission. Returns a dict: "steps", "stop" ("report",
+def run_mission(mission_text: str, world, model: Model, max_steps: int = MAX_STEPS,
+                style: str = "split",
+                reader: Optional[Callable[[str], Dict[str, Any]]] = None,
+                require_look: bool = True,
+                steps: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """Run one mission (Q1.3). Returns a dict: "steps", "stop" ("report",
     "step_limit" or "server_error: ..."), "bad_replies", "truncated",
     "max_prompt_tokens", "mean_seconds" and "model_calls".
+
+    You fill in the three numbered parts; the rest is given. The handout's
+    "How the Agent Works" describes history and the two look styles.
+
+    style: "split" (default) or "direct", how a look photo reaches the model.
 
     model: callable(messages) -> (text, prompt_tokens, finish_reason).
     reader: callable(path) -> read dict, used by the split look().
@@ -288,17 +347,28 @@ def run_mission(mission_text, world, model, max_steps=MAX_STEPS, style="split",
     max_prompt = 0
     stop = "step_limit"
     for _ in range(max_steps):
-        # Ask the model for the next call. Count the call's seconds, the
-        # largest prompt and the replies cut off at the length limit
-        # (finish == "length"). If the call raises, stop with
-        # "server_error: <message>".
+        # Given: this step's request. In direct style the last look's photo
+        # goes with this request only; history itself stays text.
+        send = list(history)
+        if photo:
+            last = send[-1]
+            send[-1] = {"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": jpeg_data_url(photo)}},
+                {"type": "text", "text": last["content"]}]}
+        photo = None
+        start = time.time()
+
+        # 1. Call the model with send, stop with "server_error: ..." if the
+        #    call raises. If successful, add its reply to history.
         # BEGIN QUESTION 1.3
         "*** REPLACE THIS LINE ***"
         # END QUESTION 1.3
+        seconds.append(time.time() - start)
+        max_prompt = max(max_prompt, prompt_tokens)
+        truncated += finish == "length"
 
-        # Parse the reply. A reply that fails to parse is not fatal: count it
-        # as a bad reply, record {"raw": text, "error": ...} in steps, send
-        # the error back to the model and go round again.
+        # 2. Parse the reply. On ValueError: count it, record it in steps, tell
+        #    the model what to fix, and go on to the next step.
         # BEGIN QUESTION 1.3
         "*** REPLACE THIS LINE ***"
         # END QUESTION 1.3
@@ -311,24 +381,27 @@ def run_mission(mission_text, world, model, max_steps=MAX_STEPS, style="split",
             result, photo = execute(world, tool, args)
             guards.update(tool, args, world, before, result)
 
-        # Split style: read the photo with the one-shot read (reader if given,
-        # else read_photo) and use the read, with "at": world.at, as the
-        # result. Only text goes into the history.
-        # BEGIN QUESTION 1.3
-        "*** REPLACE THIS LINE ***"
-        # END QUESTION 1.3
+        # Given: in split style, a separate one-shot request reads the photo,
+        # and only its text (with "at") becomes the result.
+        if tool == "look" and style == "split" and photo is not None:
+            read = reader(photo) if reader and not isinstance(photo, dict) \
+                else read_photo(photo, model)
+            result = dict(read, at=world.at)
+            photo = None
 
         steps.append({"remaining": remaining, "note": note, "tool": tool,
                       "args": args, "result": result})
         if result.get("result") == "error":
             bad_replies += 1
-        if tool == "report" and refusal is None:  # a refused report goes on
+        # A refused report, or one execute rejected (no text), goes on.
+        if tool == "report" and result.get("result") != "error":
             stop = "report"
             break
 
-        # Send the result back, with reminders: the mission, where the car is
-        # (position(world)) and the zones avoided. The model's own notes
-        # drift over 20 steps.
+        # 3. Add the result to history as a user message in this format:
+        #        Result: <json.dumps(result)>
+        #        Mission: <mission_text>
+        #        Car at: <position(world)>. Avoided zones: <zones>.
         # BEGIN QUESTION 1.3
         "*** REPLACE THIS LINE ***"
         # END QUESTION 1.3

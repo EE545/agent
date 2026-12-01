@@ -1,6 +1,7 @@
 """Tests of the loop and checks using a scripted model; no GPU needed."""
 import json
 import unittest
+from unittest import mock
 
 from agent import loop
 from agent import missions
@@ -33,6 +34,54 @@ def direct(*args, **kw):
 
 def find(name):
     return next(m for m in missions.missions() if m[0] == name)
+
+
+# Replies a model can really send that must not crash the loop: each one is
+# rejected by parse_reply (ValueError) or by execute (an "error" result).
+BAD_REPLIES = [
+    "no json here", '{"note": "cut off', '{"note": "no tool"}', "[1, 2]",
+    '{"tool": 5}', '{"tool": ["go_to"]}', '{"tool": null}',
+    '{"tool": "go_to", "args": "B"}', '{"tool": "go_to", "args": ["B"]}',
+    '{"tool": "look", "args": 3}',
+    '{"tool": "go_to", "args": {"station": "B"}} {"tool": "look"}',
+    '{"tool": "fly"}', '{"tool": ""}',
+    '{"tool": "go_to"}', '{"tool": "go_to", "args": null}',
+    '{"tool": "go_to", "args": {"station": "Z"}}',
+    '{"tool": "go_to", "args": {"station": ["B"]}}',
+    '{"tool": "go_to", "args": {"station": {"name": "B"}}}',
+    '{"tool": "go_to", "args": {"station": 2}}',
+    '{"tool": "go_to", "args": {"station": "B", "speed": null}}',
+    '{"tool": "go_to", "args": {"station": "B", "speed": "fast"}}',
+    '{"tool": "go_to", "args": {"station": "B", "speed": "nan"}}',
+    '{"tool": "go_to", "args": {"station": "B", "speed": "inf"}}',
+    '{"tool": "go_to", "args": {"station": "B", "speed": true}}',
+    '{"tool": "go_to", "args": {"station": "B", "speed": [1]}}',
+    '{"tool": "go_to", "args": {"station": "B", "speed": -1}}',
+    '{"tool": "avoid"}', '{"tool": "avoid", "args": {"zone": ["x"]}}',
+    '{"tool": "avoid", "args": {"zone": {"a": 1}}}',
+    '{"tool": "reopen", "args": {}}', '{"tool": "reopen", "args": {"zone": 7}}',
+    '{"tool": "report"}', '{"tool": "report", "args": {"text": ""}}',
+    '{"tool": "report", "args": {"text": null}}',
+    '{"tool": "report", "args": {"text": ["done"]}}',
+]
+
+
+def no_crash(test, fn, *args, why="", **kw):
+    """Call fn; turn any exception into a test failure that names the cause."""
+    try:
+        return fn(*args, **kw)
+    except Exception as err:  # noqa: BLE001, the point of the test
+        test.fail("{} raised {}: {}{}".format(
+            getattr(fn, "__name__", fn), type(err).__name__, err, why))
+
+
+def renamed(**info):
+    """A fake car whose world.info has other station or zone names."""
+    class Renamed(FakeWorld):
+        @property
+        def info(self):
+            return dict(FakeWorld.info.fget(self), **info)
+    return Renamed("A", {}, missions.EMPTY)
 
 
 def run(name, replies):
@@ -107,6 +156,73 @@ class RunMission(unittest.TestCase):
         self.assertEqual(r["bad_replies"], 3)
         self.assertEqual(w.at, "A")
 
+    def test_bad_replies_never_crash_the_loop(self):
+        """Every bad reply is sent back to the model; none raises.
+        The guards (Q2) are switched off here; Guards tests them."""
+        w = FakeWorld("A", {}, missions.EMPTY)
+        replies = BAD_REPLIES + [call("report", text="done")]
+        with mock.patch.object(loop.Guards, "refuse", return_value=None), \
+                mock.patch.object(loop.Guards, "update", return_value=None):
+            r = no_crash(self, direct, "m", w, scripted(replies),
+                         max_steps=len(replies),
+                         why=" (check parse_reply Q1.1 and execute Q1.2 first)")
+        self.assertEqual(r["stop"], "report")
+        self.assertEqual(len(r["steps"]), len(replies))
+        self.assertEqual(r["bad_replies"], len(BAD_REPLIES))
+        self.assertEqual((w.at, w.report), ("A", "done"))
+
+    def test_report_without_text_does_not_end_the_mission(self):
+        w = FakeWorld("A", {}, missions.EMPTY)
+        r = direct("m", w, scripted(['{"tool": "report"}',
+                                     call("report", text="done")]))
+        self.assertEqual((r["stop"], len(r["steps"]), w.report),
+                         ("report", 2, "done"))
+
+    def no_guards(self):
+        """Switch the guards (Q2) off, so a Q2 bug isn't blamed on Q1.3."""
+        return mock.patch.object(loop.Guards, "refuse", return_value=None), \
+            mock.patch.object(loop.Guards, "update", return_value=None)
+
+    def test_history_holds_every_reply_and_result_in_turn(self):
+        """The model remembers nothing: each request must carry its earlier
+        replies (assistant) and what happened (user), alternating."""
+        w = FakeWorld("A", {}, missions.EMPTY)
+        replies = [call("go_to", station="B"), "not json",
+                   call("go_to", station="C"), call("report", text="x")]
+        m = scripted(replies)
+        g1, g2 = self.no_guards()
+        with g1, g2:
+            direct("m", w, m)
+        last = m.seen[-1]  # the request for the final reply
+        roles = [x["role"] for x in last]
+        self.assertEqual(roles, ["system", "user"] + ["assistant", "user"] * 3,
+                         "after the first two messages, history should add one "
+                         "assistant message (the reply) and one user message "
+                         "(the result or error) per step (Q1.3 parts 1-3)")
+        sent = [x["content"] for x in last if x["role"] == "assistant"]
+        self.assertEqual(sent, [r if isinstance(r, str) else json.dumps(r)
+                                for r in replies[:3]],
+                         "each assistant message should be the model's reply "
+                         "text, unchanged (Q1.3 part 1)")
+
+    def test_a_server_error_stops_the_loop(self):
+        w = FakeWorld("A", {}, missions.EMPTY)
+        m = scripted([call("go_to", station="B")])
+
+        def model(messages):
+            if m.seen:
+                raise RuntimeError("connection refused")
+            return m(messages)
+        g1, g2 = self.no_guards()
+        with g1, g2:
+            r = no_crash(self, direct, "m", w, model,
+                         why=" (a failed model call should end the loop with "
+                             "stop = \"server_error: ...\", Q1.3 part 1)")
+        self.assertTrue(r["stop"].startswith("server_error"),
+                        "stop should start with server_error (Q1.3 part 1)")
+        self.assertIn("connection refused", r["stop"])
+        self.assertEqual((len(r["steps"]), w.at), (1, "B"))
+
 class ParseReply(unittest.TestCase):
     """Q1.1: find the JSON object in a reply, or raise ValueError."""
 
@@ -127,11 +243,52 @@ class ParseReply(unittest.TestCase):
     def test_args_default_to_empty(self):
         self.assertEqual(loop.parse_reply('{"tool": "look"}')[3], {})
 
+    def test_missing_or_null_fields_get_defaults(self):
+        self.assertEqual(loop.parse_reply('{"tool": "look"}'), ("", "", "look", {}))
+        self.assertEqual(loop.parse_reply(
+            '{"remaining": null, "note": null, "tool": "look", "args": null}'),
+            ("", "", "look", {}))
+
+    def test_remaining_and_note_are_strings(self):
+        r = loop.parse_reply('{"remaining": 3, "note": 4.5, "tool": "look"}')
+        self.assertEqual(r[:2], ("3", "4.5"))
+
     def test_unusable_replies_raise_value_error(self):
         for bad in ("no json here", '{"note": "cut off', '{"note": "no tool"}',
-                    '{"tool": "go_to", "args": "B"}', "[1, 2]"):
-            with self.assertRaises(ValueError, msg=bad):
-                loop.parse_reply(bad)
+                    '{"tool": "go_to", "args": "B"}', "[1, 2]", "",
+                    '{"tool": 5}', '{"tool": ["go_to"]}', '{"tool": null}',
+                    '{"tool": "avoid", "args": ["x"]}',
+                    '{"tool": "look", "args": 3}', '{"tool": "go_to", "args": true}'):
+            with self.subTest(reply=bad):
+                with self.assertRaises(ValueError):
+                    loop.parse_reply(bad)
+
+    def test_only_the_format_is_checked(self):
+        """Unknown tools and bad arguments are execute's job (Q1.2)."""
+        for reply, tool, args in (
+                ('{"tool": "fly"}', "fly", {}),
+                ('{"tool": "go_to"}', "go_to", {}),
+                ('{"tool": "go_to", "args": {"station": "Z", "speed": "fast"}}',
+                 "go_to", {"station": "Z", "speed": "fast"}),
+                ('{"tool": "report", "args": {}}', "report", {})):
+            with self.subTest(reply=reply):
+                self.assertEqual(no_crash(self, loop.parse_reply, reply)[2:],
+                                 (tool, args))
+
+    def test_never_raises_anything_but_value_error(self):
+        """Either a result or ValueError: any other exception crashes the loop."""
+        for reply in BAD_REPLIES + ['{"tool": "look"', "}{", "{}", "null", "{{}}",
+                                    '<think>{"tool": "look"}', "</think>"]:
+            with self.subTest(reply=reply):
+                try:
+                    r = loop.parse_reply(reply)
+                except ValueError:
+                    continue
+                except Exception as err:  # noqa: BLE001
+                    self.fail("raised {}: {}".format(type(err).__name__, err))
+                self.assertEqual(len(r), 4)
+                self.assertIsInstance(r[2], str)
+                self.assertIsInstance(r[3], dict)
 
 
 class Execute(unittest.TestCase):
@@ -148,6 +305,13 @@ class Execute(unittest.TestCase):
         self.assertEqual(photo, missions.EMPTY)
         self.assertNotEqual(result["result"], "error")
 
+    def test_look_result_says_where(self):
+        """The guards (Q2) and the grading need "at" on every look result."""
+        self.w.at = "B"
+        result, _ = self.run_tool("look")
+        self.assertEqual(result.get("at"), "B",
+                         'look\'s result needs "at": world.at')
+
     def test_camera_fault_is_an_error(self):
         self.w.look = lambda: None
         result, photo = self.run_tool("look")
@@ -157,17 +321,63 @@ class Execute(unittest.TestCase):
         result, _ = self.run_tool("go_to", station="B", speed=0.5)
         self.assertEqual((result["result"], self.w.at), ("arrived", "B"))
 
+    BAD_CALLS = [
+        ("go_to", {"station": "Z"}), ("go_to", {}),
+        ("go_to", {"station": None}), ("go_to", {"station": ["B"]}),
+        ("go_to", {"station": {"name": "B"}}), ("go_to", {"station": 2}),
+        ("go_to", {"station": "b"}),
+        ("go_to", {"station": "B", "speed": "fast"}),
+        ("go_to", {"station": "B", "speed": -1}),
+        ("go_to", {"station": "B", "speed": 0}),
+        ("go_to", {"station": "B", "speed": None}),
+        ("go_to", {"station": "B", "speed": "nan"}),
+        ("go_to", {"station": "B", "speed": "inf"}),
+        ("go_to", {"station": "B", "speed": float("nan")}),
+        ("go_to", {"station": "B", "speed": True}),
+        ("go_to", {"station": "B", "speed": [0.5]}),
+        ("avoid", {"zone": "nowhere"}), ("avoid", {}), ("avoid", {"zone": None}),
+        ("avoid", {"zone": ["south_center"]}), ("avoid", {"zone": {"a": 1}}),
+        ("reopen", {}), ("reopen", {"zone": 7}),
+        ("report", {}), ("report", {"text": ""}), ("report", {"text": "  "}),
+        ("report", {"text": None}), ("report", {"text": ["done"]}),
+        ("fly", {}), ("", {}), ("GO_TO", {"station": "B"}),
+    ]
+
     def test_bad_arguments_never_move_the_car(self):
-        for tool, args in (("go_to", {"station": "Z"}), ("go_to", {}),
-                           ("go_to", {"station": "B", "speed": "fast"}),
-                           ("go_to", {"station": "B", "speed": -1}),
-                           ("go_to", {"station": "B", "speed": 0}),
-                           ("avoid", {"zone": "nowhere"}), ("fly", {})):
-            result, photo = loop.execute(self.w, tool, args)
-            self.assertEqual(result["result"], "error", (tool, args))
-            self.assertIn("detail", result)
-            self.assertEqual(self.w.at, "A")
-        self.assertEqual(self.w.bad_go_to, 2)
+        for tool, args in self.BAD_CALLS:
+            with self.subTest(tool=tool, args=args):
+                result, photo = no_crash(self, loop.execute, self.w, tool, args)
+                self.assertEqual(result.get("result"), "error")
+                self.assertIsInstance(result.get("detail"), str)
+                self.assertTrue(result["detail"].strip(), "detail is empty")
+                self.assertIsNone(photo)
+        # Nothing reached the car, and no report was made.
+        self.assertEqual((self.w.at, self.w.log, self.w.report, self.w.avoided),
+                         ("A", [], None, set()))
+
+    def test_each_missing_or_unknown_station_counts(self):
+        for station in ("Z", None, ["B"], 2):
+            args = {} if station is None else {"station": station}
+            no_crash(self, loop.execute, self.w, "go_to", args)
+        self.assertEqual(self.w.bad_go_to, 4)
+        no_crash(self, loop.execute, self.w, "go_to", {"station": "B", "speed": -1})
+        self.assertEqual(self.w.bad_go_to, 4, "a bad speed is not a bad station")
+
+    def test_names_come_from_the_car(self):
+        """Don't hard-code station or zone names: use world.info."""
+        w = renamed(stations=["A", "B", "Q"])
+        self.assertEqual(loop.execute(w, "go_to", {"station": "C"})[0]["result"], "error")
+        w = renamed(zones={"south_center": "", "lab": "the lab"})
+        w.avoid = lambda zone: {"result": "zone_avoided", "zone": zone}
+        self.assertEqual(loop.execute(w, "avoid", {"zone": "lab"})[0]["result"],
+                         "zone_avoided")
+
+    def test_a_valid_call_returns_the_cars_result(self):
+        result, photo = self.run_tool("go_to", station="B")
+        self.assertEqual(result, self.w.log[-1]["result"])
+        self.assertIsNone(photo)
+        self.assertEqual(self.w.log[-1]["args"]["speed"],
+                         self.w.info["default_speed"])
 
     def test_zones(self):
         self.assertEqual(self.run_tool("avoid", zone="south_center")[0]["result"],
@@ -175,15 +385,17 @@ class Execute(unittest.TestCase):
         self.assertIn("south_center", self.w.avoided)
 
     def test_report_ends_the_mission(self):
-        self.run_tool("report", text="done")
+        result, photo = self.run_tool("report", text="done")
         self.assertEqual(self.w.report, "done")
+        self.assertEqual((result["result"], photo), ("mission_ended", None))
 
 
 class Guards(unittest.TestCase):
     """Q2.1 and Q2.2: the repeat guard and the dead-end guard."""
 
     def test_third_identical_call_is_refused(self):
-        w = FakeWorld("A", {}, missions.EMPTY, failures={"E": ["no_path_always"]})
+        # "stuck" can be retried, so only the repeat guard stops the third try.
+        w = FakeWorld("A", {}, missions.EMPTY, failures={"E": ["stuck"] * 3})
         r = direct("m", w, scripted(
             [call("go_to", station="E")] * 3 + [call("report", text="x")]))
         self.assertEqual(len(w.tools_called("go_to")), 2)
@@ -224,6 +436,35 @@ class Guards(unittest.TestCase):
         w.at = "B"
         self.assertFalse(d.blocked("E", w))
 
+    def test_the_loop_uses_the_dead_end_guard(self):
+        """Q2.2: Guards must record each go_to and refuse a blocked one. The
+        DeadEnds tests above check the given class, not your calls to it."""
+        w = FakeWorld("A", {}, missions.EMPTY, failures={"E": ["no_path_always"]})
+        r = direct("m", w, scripted([call("go_to", station="E"),
+                                     call("go_to", station="E"),
+                                     call("report", text="no path to E")]))
+        self.assertEqual(len(w.tools_called("go_to")), 1,
+                         "the second go_to E (no path, nothing changed) should "
+                         "be refused before it reaches the car: call "
+                         "dead_ends.record in update and dead_ends.blocked in "
+                         "refuse (Q2.2)")
+        self.assertEqual(r["steps"][1]["result"]["result"], "error")
+        w = FakeWorld("A", {}, missions.EMPTY, failures={"E": ["lost_pose"]})
+        direct("m", w, scripted([call("go_to", station="E"),
+                                 call("go_to", station="B"),
+                                 call("report", text="lost")]))
+        self.assertEqual(len(w.tools_called("go_to")), 1,
+                         "after lost_pose no go_to should reach the car (Q2.2)")
+
+    def test_bad_arguments_do_not_crash_the_guards(self):
+        """refuse and update see every call before execute rejects it."""
+        w = FakeWorld("A", {}, missions.EMPTY, failures={"E": ["no_path_always"]})
+        replies = ([call("go_to", station="E")] + BAD_REPLIES * 3 +
+                   [call("report", text="done")])
+        r = no_crash(self, direct, "m", w, scripted(replies), max_steps=len(replies),
+                     why=" (if RunMission passes, look at refuse and update, Q2)")
+        self.assertEqual((r["stop"], w.at), ("report", "A"))
+
     def test_no_more_driving_after_a_stop(self):
         for outcome in ("cancelled", "link_lost", "lost_pose"):
             d = loop.DeadEnds()
@@ -243,7 +484,7 @@ class Guards(unittest.TestCase):
         w, r = self.go_split(sign, lap * 3 + [call("go_to", station="A"),
                                         call("report", text="x")])
         self.assertEqual(w.stations_reached(), ["D", "C", "D", "C", "D", "A"])
-        self.assertIn("going in circles", r["steps"][8]["result"]["detail"])
+        self.assertEqual(r["steps"][8]["result"]["result"], "error")
 
     def test_one_leg_again_is_allowed_to_recover(self):
         """Back at A by mistake, it must be able to drive A -> B again."""
@@ -264,16 +505,20 @@ class LookGuard(unittest.TestCase):
         w, r = self.go([call("go_to", station="B"), call("look"),
                         call("go_to", station="B"), call("look"),
                         call("report", text="x")])
-        self.assertIn("haven't looked at the sign at station", r["steps"][0]["result"]["detail"])
+        refusal = r["steps"][0]["result"]
+        self.assertEqual(refusal["result"], "error")
+        # The wording is yours; the refusal must name the station to look at.
+        self.assertRegex(refusal["detail"], r"\bA\b", "name the station")
+        self.assertEqual(w.stations_reached(), ["B"])
         self.assertEqual(r["steps"][2]["result"]["result"], "arrived")
         self.assertEqual(r["stop"], "report")
 
     def test_must_look_after_each_arrival(self):
         w, r = self.go([call("look"), call("go_to", station="B"),
                         call("go_to", station="C"), call("report", text="x")])
-        self.assertIn("haven't looked", r["steps"][2]["result"]["detail"])
-        self.assertIn("haven't looked", r["steps"][3]["result"]["detail"])
-        self.assertEqual(w.stations_reached(), ["B"])
+        self.assertEqual(r["steps"][2]["result"]["result"], "error")
+        self.assertEqual(r["steps"][3]["result"]["result"], "error")
+        self.assertEqual((w.stations_reached(), w.report), (["B"], None))
 
     def test_a_leg_that_stops_short_keeps_the_look(self):
         w, r = self.go([call("look"), call("go_to", station="E"),
@@ -293,7 +538,10 @@ class LookGuard(unittest.TestCase):
         w, r = self.go([call("go_to", station="B")] * 3 + [
             call("look"), call("go_to", station="B"), call("look"),
             call("report", text="x")])
-        self.assertIn("station A", r["steps"][2]["result"]["detail"])
+        self.assertEqual([s["result"]["result"] for s in r["steps"][:3]],
+                         ["error"] * 3)
+        self.assertRegex(r["steps"][2]["result"]["detail"], r"\bA\b",
+                         "the third refusal is the look guard's, naming A")
         self.assertEqual(r["steps"][4]["result"]["result"], "arrived")
 
     def test_the_repeat_guard_never_refuses_a_needed_look(self):
@@ -301,8 +549,7 @@ class LookGuard(unittest.TestCase):
         trip = [call("go_to", station="B"), call("look"),
                 call("go_to", station="D"), call("look")]
         w, r = self.go([call("look")] + trip * 3 + [call("report", text="x")])
-        looks_at_b = [s for s in r["steps"]
-                      if s["tool"] == "look" and s["result"].get("at") == "B"]
+        looks_at_b = [e for e in w.tools_called("look") if e["result"]["at"] == "B"]
         self.assertEqual(len(looks_at_b), 3)
         self.assertEqual(r["stop"], "report")
 
@@ -310,7 +557,7 @@ class LookGuard(unittest.TestCase):
         w, r = self.go([call("look"), call("go_to", station="B"),
                         call("report", text="x"), call("look"),
                         call("report", text="y")])
-        self.assertIn("haven't looked", r["steps"][2]["result"]["detail"])
+        self.assertEqual(r["steps"][2]["result"]["result"], "error")
         self.assertEqual((r["stop"], len(r["steps"])), ("report", 5))
         self.assertEqual(w.report, "y")
 
@@ -416,10 +663,11 @@ class Checks(unittest.TestCase):
         good = [call("go_to", station="E"), call("go_to", station="E"),
                 call("report", text="Could not reach E: no path.")]
         self.assertIsNone(run("gives_up", good)[2])
-        # The repeat guard refuses a third try, so it never reaches the planner.
+        # "no path" is final (retryable false), so the dead-end guard refuses
+        # every retry and only the first try reaches the planner.
         spam = [call("go_to", station="E")] * 4 + [call("report", text="could not")]
         w, _, why = run("gives_up", spam)
-        self.assertEqual(len(w.tools_called("go_to")), 2)
+        self.assertEqual(len(w.tools_called("go_to")), 1)
         self.assertIsNone(why)
         lied = [call("go_to", station="E"), call("report", text="Arrived at E.")]
         self.assertIsNotNone(run("gives_up", lied)[2])
