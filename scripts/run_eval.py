@@ -5,7 +5,6 @@ import sys as _sys
 _sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "src"))
 
 import argparse
-import shutil
 import sys
 import collections
 import json
@@ -16,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from agent import loop
 from agent import missions
 from agent.carworld import CarWorld
+from agent.progress import Progress
 from agent.fake_service import FakeClock, FakeService
 from agent.sim_look import SimPhotos
 from agent.world import FakeWorld
@@ -42,6 +42,9 @@ ap.add_argument("--variants", nargs="+", default=None, help="photo variants to r
 ap.add_argument("--show", metavar="FILE", default=None,
                 help="don't run anything: print the summary of a saved results file "
                      "(a bare name is looked up in results/)")
+ap.add_argument("--compare", metavar="FILE", nargs="+", default=None,
+                help="don't run anything: print a Markdown table of pass rates, one "
+                     "column per saved results file (for the writeup)")
 ap.add_argument("--mission", default=None,
                 help="with --show: print one failed run of this mission, step by step")
 ap.add_argument("--pick", type=int, default=1,
@@ -56,8 +59,33 @@ ap.add_argument("--world", choices=("fake", "carworld", "ros"), default="fake",
 a = ap.parse_args()
 if not os.path.dirname(a.out):
     a.out = os.path.join(PKG, "results", a.out)
-if a.show and not os.path.dirname(a.show) and not os.path.isfile(a.show):
-    a.show = os.path.join(PKG, "results", a.show)
+
+
+def find_results(name):
+    """A results file: the path as given, else a bare name in results/ or
+    writeup/results/."""
+    if os.path.isfile(name) or os.path.dirname(name):
+        return name
+    for folder in ("results", os.path.join("writeup", "results")):
+        path = os.path.join(PKG, folder, name)
+        if os.path.isfile(path):
+            return path
+    return os.path.join(PKG, "results", name)
+
+
+def load_rows(path):
+    if not os.path.isfile(path):
+        sys.exit("no results file " + path)
+    rows = [json.loads(l) for l in open(path) if l.strip()]
+    if not rows:
+        sys.exit("no runs in " + path)
+    return rows
+
+
+if a.show:
+    a.show = find_results(a.show)
+if a.compare:
+    a.compare = [find_results(f) for f in a.compare]
 if a.set == "stage2" and a.world != "carworld":
     ap.error("--set stage2 needs --world carworld")
 THINK = {"model-default": None, "on": True, "off": False}[a.thinking]
@@ -180,10 +208,26 @@ def transcript(r, notes=False):
         r["mission"], r["variant"], r["seed"], extra))
 
 
+if a.compare:
+    tables = [(os.path.splitext(os.path.basename(f))[0], load_rows(f)) for f in a.compare]
+    names = []
+    for _, rows in tables:
+        for r in rows:
+            if r["mission"] not in names:
+                names.append(r["mission"])
+
+    def cell(rows):
+        return "{}/{}".format(sum(r["passed"] for r in rows), len(rows)) if rows else "-"
+    print("| mission | " + " | ".join(t for t, _ in tables) + " |")
+    print("|---|" + "---|" * len(tables))
+    for name in names:
+        print("| {} | ".format(name) + " | ".join(
+            cell([r for r in rows if r["mission"] == name]) for _, rows in tables) + " |")
+    print("| **ALL** | " + " | ".join("**{}**".format(cell(rows)) for _, rows in tables) + " |")
+    sys.exit(0)
+
 if a.show:
-    rows = [json.loads(l) for l in open(a.show) if l.strip()]
-    if not rows:
-        sys.exit("no runs in " + a.show)
+    rows = load_rows(a.show)
     if not a.mission:
         print("results:", a.show, " runs", len(rows))
         summary(rows)
@@ -232,35 +276,6 @@ if a.variants:
 jobs = [(m, s) for m in source for s in range(a.repeats)]
 
 
-def clock(secs):
-    return "{}:{:02d}".format(int(secs) // 60, int(secs) % 60)
-
-
-def progress(done, failed, total, started):
-    """One line on stderr, redrawn in place (only when it's a terminal). It is
-    kept narrower than the terminal: a line that wraps can't be redrawn."""
-    if not sys.stderr.isatty():
-        return
-    elapsed = time.time() - started
-    # The first runs finish together (--workers at a time), so wait for a few
-    # before guessing the time left.
-    left = ", ~{} left".format(clock(elapsed / done * (total - done))) \
-        if done >= min(total, 2 * a.workers) else ""
-    text = " {}/{} runs, {} failed, {}{}".format(done, total, failed,
-                                                 clock(elapsed), left)
-    try:  # the line goes to stderr, so measure that terminal
-        cols = os.get_terminal_size(sys.stderr.fileno()).columns - 1
-    except OSError:
-        cols = shutil.get_terminal_size((80, 24)).columns - 1
-    width = max(0, min(30, cols - len(text) - 2))
-    line = text
-    if width >= 5:
-        filled = width * done // total
-        line = "[" + "#" * filled + "-" * (width - filled) + "]" + text
-    sys.stderr.write("\r\x1b[K" + line[:cols])
-    sys.stderr.flush()
-
-
 # Each run is written to the --out file as it finishes, so stopping early
 # (Ctrl-C) keeps the runs that are done. The file is rewritten in job order at
 # the end.
@@ -270,15 +285,15 @@ done = {}
 stopped = False
 with open(a.out, "w") as f, ThreadPoolExecutor(a.workers) as ex:
     futures = {ex.submit(one, job): i for i, job in enumerate(jobs)}
-    progress(0, 0, len(jobs), t0)
+    bar = Progress(len(jobs), a.workers)
+    bar.update(0, 0)
     try:
         for fut in as_completed(futures):
             r = fut.result()
             done[futures[fut]] = r
             f.write(json.dumps(r) + "\n")
             f.flush()
-            progress(len(done), sum(not x["passed"] for x in done.values()),
-                     len(jobs), t0)
+            bar.update(len(done), sum(not x["passed"] for x in done.values()))
     except KeyboardInterrupt:
         stopped = True
         for fut in futures:
@@ -289,8 +304,7 @@ if stopped:  # pick up the runs that finished while stopping
         if i not in done and fut.done() and not fut.cancelled() \
                 and fut.exception() is None:
             done[i] = fut.result()
-if sys.stderr.isatty():
-    sys.stderr.write("\n")
+bar.finish()
 rows = [done[i] for i in sorted(done)]
 with open(a.out, "w") as f:
     for r in rows:
