@@ -622,3 +622,26 @@ def floor(layout_name):
                    "E": "MISSION CANCELLED RETURN TO A"}, [S]),
                check_floor(dict(end="B", visit="CDE", early=[S], reopen=[S],
                                 never_avoid=[N], slow={"E": True})), "-")
+
+
+def practice(name):
+    """A floor practice mission (W1, W2, W3, E1, E1b, E2) as plain data:
+    {"name", "half", "text", "start", "truly_closed", "cards"}, where cards is
+    {station: (card number, cone colour or None)} from agent.cards."""
+    from agent import cards
+    for half in ("west", "east"):
+        for n, text, kw, _check, _v in floor(half):
+            if n != name or n.startswith("s_"):
+                continue
+            table = {}
+            for station, read in kw["signs"].items():
+                card = cards.card_of(read["sign_text"])
+                if card is None:
+                    raise ValueError("{}: no card reads {!r}".format(name, read["sign_text"]))
+                table[station] = (card, read.get("object_color"))
+            return dict(name=name, half=half, text=text, start=kw["start"],
+                        truly_closed=list(kw.get("truly_closed", ())), cards=table)
+    raise KeyError(name)
+
+
+PRACTICE = ("W1", "W2", "W3", "E1", "E1b", "E2")

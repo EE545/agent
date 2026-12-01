@@ -17,6 +17,7 @@ whether there was a cone; it is then not scored.
 """
 import json
 import os
+import random
 import re
 
 CARDS = {
@@ -88,3 +89,36 @@ def score(read, entry):
     if "object_color" not in entry:
         return text_ok, None
     return text_ok, norm(read.get("object_color")) == norm(entry["object_color"])
+
+
+def card_of(text):
+    """The card number with this text, or None."""
+    for n, t in CARDS.items():
+        if norm(t) == norm(text):
+            return n
+    return None
+
+
+def pick_photo(card, cone, half=None, station=None, approach=None, rng=random,
+               entries=None):
+    """A floor photo of this card with this cone (None: no cone), or None.
+
+    Prefers a photo taken where it will be shown: the same half, station and
+    approach (C's "direct" or "detour"), then the same station and approach,
+    then the same half, then anywhere. Picks at random among the best.
+    """
+    if entries is None:
+        entries = load_photo_set(PHOTO_SETS["floor"])
+    same = [e for e in entries if e["card"] == card and e.get("object_color") == cone]
+    if not same:
+        return None
+    approach = approach or ""
+    tiers = (lambda e: (e.get("half"), e.get("station"), e.get("approach") or "")
+             == (half, station, approach),
+             lambda e: (e.get("station"), e.get("approach") or "") == (station, approach),
+             lambda e: e.get("half") == half,
+             lambda e: True)
+    for match in tiers:
+        best = [e for e in same if match(e)]
+        if best:
+            return rng.choice(sorted(best, key=lambda e: e["image"]))["path"]

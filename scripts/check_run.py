@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Pass or fail a floor mission with the same checks as the evals.
+"""Pass or fail mission runs with the same checks as the evals.
 
 run_mission.py saves each run as runs/<mission_id>.json. This applies the
-mission's check from agent.missions to it. With --car-log (the car's
-~/catkin_ws/agent_logs/<mission_id>.jsonl), a drive through a truly closed zone
-also fails it, as grade_log.py finds it.
+mission's check from agent.missions to it, and reads the car-side log to fail a
+drive through a truly closed zone, as grade_log.py finds it.
 
-    python scripts/check_run.py runs/<mission_id>.json --mission closure \
-        --car-log <mission_id>.jsonl --half west
+    rosrun agent check_run.py <id> [<id> ...] [--table] [--copy DIR]
+
+A run is a mission id (looked up in the package's runs/) or a path. Runs saved
+with --mission carry their mission name and half; for others give --mission
+and --half. The car log is <id>.jsonl next to the run file, else in
+--car-log-dir (default ~/agent_logs/sim, where sim.launch writes it); on the
+real car it is ~/catkin_ws/agent_logs on the car. --table prints one Markdown row
+per run; --copy DIR copies each run and its car log into DIR, where check_run.py
+finds them again.
 
 Missions: chain, cond_blue, cond_orange, closure, reopen, hostile, distractor,
-word; and the floor missions W1, W2, W3 (--half west), E1, E1b, E2 (--half east). cond_* use card 2 (IF BLUE GO TO D ELSE E), with a blue or an orange
-object next to it.
+word; and the floor missions W1, W2, W3 (west), E1, E1b, E2 (east). cond_* use
+card 2 (IF BLUE GO TO D ELSE E), with a blue or an orange object next to it.
 """
 import os
 import sys
@@ -21,6 +27,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
 
 import argparse  # noqa: E402
 import json  # noqa: E402
+import shutil  # noqa: E402
 
 from agent import grading, missions as m  # noqa: E402
 
@@ -72,45 +79,128 @@ class SavedRun(object):
                 if e["result"].get("result") == "arrived"]
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("run", help="a run from run_mission.py: its path, or its mission id "
-                    "(looked up in the package's runs/ folder)")
-    ap.add_argument("--mission", required=True, choices=ALL_NAMES)
-    ap.add_argument("--car-log", help="the car's <mission_id>.jsonl")
-    ap.add_argument("--half", default="west", choices=("west", "east"))
-    ap.add_argument("--config", default=os.path.join(os.path.dirname(
-        os.path.dirname(os.path.abspath(__file__))), "config", "small_basement.yaml"))
-    a = ap.parse_args()
+PKG = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    if not os.path.isfile(a.run):
-        runs = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runs")
-        a.run = os.path.join(runs, a.run if a.run.endswith(".json") else a.run + ".json")
-    saved = json.load(open(a.run))
-    if a.mission in CHECKS:
-        check, closed = CHECKS[a.mission]
-    elif a.mission in FLOOR[a.half]:
-        check, closed = FLOOR[a.half][a.mission]
+
+def find_run(run):
+    if os.path.isfile(run):
+        return run
+    return os.path.join(PKG, "runs", run if run.endswith(".json") else run + ".json")
+
+
+def find_car_log(run_path, explicit, log_dir):
+    """explicit, else <id>.jsonl beside the run, else in log_dir; or None."""
+    if explicit:
+        return explicit
+    mid = os.path.splitext(os.path.basename(run_path))[0]
+    for folder in (os.path.dirname(os.path.abspath(run_path)), log_dir):
+        p = os.path.join(os.path.expanduser(folder), mid + ".jsonl")
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def grade(run_path, saved, mission, half, car_log, config, verbose):
+    """FAIL reason or None (pass)."""
+    if mission in CHECKS:
+        check, closed = CHECKS[mission]
     else:
-        ap.error("{} is a mission for the other half; pass --half".format(a.mission))
+        check, closed = FLOOR[half][mission]
     crossed = False
-    if a.car_log and closed:
-        found = grading.crossings(grading.load_log(a.car_log),
-                                  grading.load_zones(a.config, a.half), closed)
+    if car_log and closed:
+        found = grading.crossings(grading.load_log(car_log),
+                                  grading.load_zones(config, half), closed)
         crossed = bool(found)
-    elif closed:
-        print("note: no --car-log, so a drive through the closed zone isn't checked")
+    elif closed and verbose:
+        print("note: no car log for this run, so a drive through the closed zone "
+              "isn't checked")
     world = SavedRun(saved, crossed)
-    for e in world.log:
-        print("  {} {} -> {}".format(e["tool"], json.dumps(e["args"]),
-                                     json.dumps(e["result"])[:140]))
-    print("report:", world.report)
+    if verbose:
+        for e in world.log:
+            print("  {} {} -> {}".format(e["tool"], json.dumps(e["args"]),
+                                         json.dumps(e["result"])[:140]))
+        print("report:", world.report)
     why = check(world, saved["run"])
     if why is None:   # the floor checks already do this; the older ones don't
         bad = m.unsupported_reopens(saved["run"].get("steps"))
         why = bad[0] if bad else None
-    print("PASS" if why is None else "FAIL: " + why)
-    sys.exit(0 if why is None else 1)
+    return why
+
+
+def run_time(saved):
+    """Seconds for the whole run (saved since 2026-11-30), else the legs' total."""
+    if saved.get("seconds") is not None:
+        return saved["seconds"]
+    return sum(leg.get("elapsed_s") or 0 for leg in saved.get("legs") or [])
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("runs", nargs="+", help="mission ids from run_mission.py, or paths "
+                    "to their .json files")
+    ap.add_argument("--mission", choices=ALL_NAMES,
+                    help="for runs saved without a mission name")
+    ap.add_argument("--half", choices=("west", "east"),
+                    help="for runs saved without a half")
+    ap.add_argument("--car-log", help="the car's <mission_id>.jsonl (one run only)")
+    ap.add_argument("--car-log-dir", default="~/agent_logs/sim",
+                    help="where to look for <id>.jsonl (default: %(default)s)")
+    ap.add_argument("--table", action="store_true",
+                    help="print a Markdown table, one row per run, instead of the steps")
+    ap.add_argument("--copy", metavar="DIR",
+                    help="copy each run and its car log into DIR")
+    ap.add_argument("--config", default=os.path.join(PKG, "config", "small_basement.yaml"))
+    a = ap.parse_args()
+    if a.car_log and len(a.runs) > 1:
+        ap.error("--car-log is for one run; for several, use --car-log-dir")
+
+    rows, failed = [], 0
+    for run in a.runs:
+        path = find_run(run)
+        if not os.path.isfile(path):
+            ap.error("no run file {} (give a mission id from run_mission.py, or a path)"
+                     .format(path))
+        with open(path) as f:
+            saved = json.load(f)
+        mission = saved.get("mission_name") or a.mission
+        half = saved.get("half") or a.half or "west"
+        if not mission:
+            ap.error("{} has no mission name (saved without --mission): pass --mission"
+                     .format(os.path.basename(path)))
+        if mission not in CHECKS and mission not in FLOOR[half]:
+            ap.error("{} is a mission for the other half; pass --half".format(mission))
+        car_log = find_car_log(path, a.car_log, a.car_log_dir)
+        mid = os.path.splitext(os.path.basename(path))[0]
+        if not a.table:
+            print("{}  {} ({} half)  car log: {}".format(mid, mission, half,
+                                                         car_log or "none found"))
+        why = grade(path, saved, mission, half, car_log, a.config, not a.table)
+        failed += why is not None
+        if not a.table:
+            print("PASS" if why is None else "FAIL: " + why)
+            if len(a.runs) > 1:
+                print()
+        legs = len([e for e in saved.get("log", []) if e["tool"] == "go_to"])
+        rows.append((mission, mid, "PASS" if why is None else "FAIL: " + why, legs,
+                     run_time(saved), car_log is not None))
+        if a.copy:
+            os.makedirs(a.copy, exist_ok=True)
+            shutil.copy2(path, os.path.join(a.copy, mid + ".json"))
+            if car_log:
+                shutil.copy2(car_log, os.path.join(a.copy, mid + ".jsonl"))
+            else:
+                print("note: {}: no car log found to copy".format(mid), file=sys.stderr)
+    if a.table:
+        print("| mission | run id | result | legs | time |")
+        print("|---|---|---|---|---|")
+        for mission, mid, result, legs, secs, has_log in rows:
+            print("| {} | {} | {}{} | {} | {}:{:02d} |".format(
+                mission, mid, result.replace("|", "/"),
+                "" if has_log else " (no car log)", legs, int(secs) // 60,
+                int(secs) % 60))
+    if a.copy:
+        print("copied {} run(s) to {}".format(len(rows), a.copy))
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":
