@@ -24,8 +24,12 @@ table, and with --sim-photos a floor photo of the card at each station:
 look() captures a frame from the car's camera by default. --sim-photos uses
 recorded photos instead (for the sim, which has no camera). Ctrl-C cancels
 the current leg on the car. Each run is saved as JSON in --out-dir, also
-when it is stopped with Ctrl-C or SIGTERM: then it has the steps so far and
-stop "cancelled".
+when it is stopped with Ctrl-C, SIGTERM or a closed terminal: then it has
+the steps so far and stop "cancelled" (stop "error" if run_mission.py crashed).
+
+If the car's pose can't be confirmed at the start station (in sim: the car is
+still where the last run left it), it stops before the first step: put the
+car at the start station and run again, or pass --ignore-start-pose.
 """
 import os
 import sys
@@ -143,6 +147,8 @@ def main():
     ap.add_argument("--max-steps", type=int, default=loop.MAX_STEPS)
     ap.add_argument("--allow-car-planning", action="store_true",
                     help="run even if plan_server isn't up on the laptop")
+    ap.add_argument("--ignore-start-pose", action="store_true",
+                    help="run even if the car's pose isn't confirmed at the start station")
     a = ap.parse_args()
     text, start, practice = resolve(ap, a)
 
@@ -164,21 +170,30 @@ def main():
                      photo_dir=os.path.join(a.out_dir, "captures"))
     print("mission", world.mission_id, "| stations", world.info["stations"],
           "| zones", list(world.info["zones"]), flush=True)
-    def on_term(signum, frame):  # SIGTERM takes the Ctrl-C path
+    if world.begin_detail and not a.ignore_start_pose:
+        print("not starting: {}. Put the car at station {} (in sim: restart sim.launch, "
+              "or 2D Pose Estimate in RViz) and run again; --ignore-start-pose runs "
+              "anyway.".format(world.begin_detail, start))
+        sys.exit(1)
+
+    def on_term(signum, frame):  # SIGTERM and a closed terminal take the Ctrl-C path
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGHUP, on_term)
     t0 = time.time()
     steps = []
+    crash = None
     try:
         run = loop.run_mission(text, world, Printing(loop.HttpModel()),
                                max_steps=a.max_steps, steps=steps)
     except KeyboardInterrupt:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # let the save finish
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        print("\ninterrupted: the leg was cancelled on the car")
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)  # let the save finish
         run = {"stop": "cancelled", "steps": steps}
-    print("\nstop:", run["stop"], "| report:", world.report,
-          "| {:.0f} s".format(time.time() - t0))
+    except Exception as err:  # save what there is, then show the error
+        crash = err
+        run = {"stop": "error", "error": repr(err), "steps": steps}
+    # Save before printing anything: after a closed terminal, printing fails.
     if not os.path.isdir(a.out_dir):
         os.makedirs(a.out_dir)
     path = os.path.join(a.out_dir, world.mission_id + ".json")
@@ -189,7 +204,16 @@ def main():
                    "seconds": round(time.time() - t0, 1),
                    "log": world.log, "legs": world.legs,
                    "report": world.report}, f, indent=1, default=str)
-    print("saved", path)
+    try:
+        if run["stop"] == "cancelled":
+            print("\ninterrupted: the leg was cancelled on the car")
+        print("\nstop:", run["stop"], "| report:", world.report,
+              "| {:.0f} s".format(time.time() - t0))
+        print("saved", path)
+    except OSError:
+        pass
+    if crash is not None:
+        raise crash
 
 
 if __name__ == "__main__":

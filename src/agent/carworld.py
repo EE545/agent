@@ -82,6 +82,8 @@ class CarWorld(object):
         begin = self._retry(client.begin_mission, self.mission_id, start)
         if not begin.get("ok"):
             raise MissionError(begin.get("detail") or "begin_mission refused")
+        # "" when the car's pose was confirmed at the start station; else why not.
+        self.begin_detail = begin.get("detail") or ""
         self.at = start
         self.at_station = True
         self.between = None     # [last station, target] when stopped short

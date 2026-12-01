@@ -16,6 +16,7 @@ from agent import loop
 from agent import missions
 from agent.carworld import CarWorld
 from agent.progress import Progress
+from agent.transcript import print_steps, short
 from agent.fake_service import FakeClock, FakeService
 from agent.sim_look import SimPhotos
 from agent.world import FakeWorld
@@ -172,11 +173,6 @@ def summary(rows):
         print(" ", v, *k)
 
 
-def short(obj, width=150):
-    text = obj if isinstance(obj, str) else json.dumps(obj)
-    return text if len(text) <= width else text[:width - 3] + "..."
-
-
 def transcript(r, notes=False):
     """One run, one line per step."""
     print("{}  variant {}  seed {}  {}".format(
@@ -184,20 +180,7 @@ def transcript(r, notes=False):
         "PASSED" if r["passed"] else "FAILED: " + str(r["why"])))
     if r.get("text"):
         print("mission: {}  (start {})".format(r["text"], r.get("start")))
-    for i, st in enumerate(r["steps"], 1):
-        if "raw" in st:  # a reply parse_reply rejected
-            print("{:3d}. bad reply: {}".format(i, short(st["error"], 120)))
-            print("       raw: {}".format(short(st["raw"], 140)))
-            continue
-        res = st["result"]
-        what = res.get("result", "") if isinstance(res, dict) else res
-        rest = {k: v for k, v in res.items() if k != "result"} \
-            if isinstance(res, dict) else {}
-        shown = " ".join(x for x in (what, short(rest, 110) if rest else "") if x)
-        print("{:3d}. {} {} -> {}".format(i, st["tool"], short(st["args"], 60), shown))
-        if notes:
-            print("       remaining: {}".format(short(st.get("remaining", ""))))
-            print("       note: {}".format(short(st.get("note", ""), 300)))
+    print_steps(r["steps"], notes)
     print("stop: {}   report: {}".format(r["stop"], short(r.get("report") or "", 200)))
     extra = ""
     if r.get("set", "main") != "main":

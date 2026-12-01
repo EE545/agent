@@ -158,6 +158,14 @@ class Link(unittest.TestCase):
         with self.assertRaises(MissionError):
             CarWorld(svc, "A", sleep=clock.sleep, now=clock.now)
 
+    def test_start_pose_not_confirmed_is_kept(self):
+        # run_mission.py stops before the first step when this is set.
+        w, svc, clock = make()
+        self.assertEqual(w.begin_detail, "")
+        svc.begin_mission = lambda *a: {"ok": True, "detail": "pose not confirmed"}
+        w = CarWorld(svc, "A", sleep=clock.sleep, now=clock.now)
+        self.assertTrue(w.begin_detail)
+
     def test_laptop_backstop_cancels(self):
         from agent import carworld
         w, svc, _ = make()

@@ -13,6 +13,10 @@ import time
 
 import numpy as np
 
+# The planning package may import matplotlib; the worker never draws, and with
+# no display (ssh) a GUI backend prints "Unable to init server" / Gdk-CRITICAL.
+os.environ.setdefault("MPLBACKEND", "Agg")
+
 CTX = multiprocessing.get_context("fork")
 
 

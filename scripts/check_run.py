@@ -30,6 +30,7 @@ import json  # noqa: E402
 import shutil  # noqa: E402
 
 from agent import grading, missions as m  # noqa: E402
+from agent.transcript import print_steps  # noqa: E402
 
 CHECKS = {
     "chain": (m.check_chain, []),
@@ -127,6 +128,22 @@ def grade(run_path, saved, mission, half, car_log, config, verbose):
     return why
 
 
+def details(saved, car_log, config, half):
+    """The agent's side (transcript) and the car's side (car log) of one run."""
+    print("mission: {}  (start {})".format(saved.get("mission"), saved.get("start")))
+    print("\nTranscript: the agent's side (every step, with the model's note)")
+    print_steps(saved["run"].get("steps", []), notes=True)
+    print("stop: {}   report: {}".format(saved["run"].get("stop"), saved.get("report")))
+    if not car_log:
+        print("\nCar log: none found, so only the agent's side is shown")
+        return
+    print("\nCar log: the car's side ({})".format(car_log))
+    stations = grading.load_stations(config, half)
+    for line in grading.describe(grading.load_log(car_log), stations):
+        print("  " + line)
+    print()
+
+
 def run_time(saved):
     """Seconds for the whole run (saved since 2026-11-30), else the legs' total."""
     if saved.get("seconds") is not None:
@@ -147,6 +164,9 @@ def main():
                     help="where to look for <id>.jsonl (default: %(default)s)")
     ap.add_argument("--table", action="store_true",
                     help="print a Markdown table, one row per run, instead of the steps")
+    ap.add_argument("--details", action="store_true",
+                    help="also print the transcript (each step with the model's note) "
+                         "and a summary of the car log, to find out why a run failed")
     ap.add_argument("--copy", metavar="DIR",
                     help="copy each run and its car log into DIR")
     ap.add_argument("--config", default=os.path.join(PKG, "config", "small_basement.yaml"))
@@ -174,7 +194,10 @@ def main():
         if not a.table:
             print("{}  {} ({} half)  car log: {}".format(mid, mission, half,
                                                          car_log or "none found"))
-        why = grade(path, saved, mission, half, car_log, a.config, not a.table)
+        why = grade(path, saved, mission, half, car_log, a.config,
+                    not a.table and not a.details)
+        if a.details and not a.table:
+            details(saved, car_log, a.config, half)
         failed += why is not None
         if not a.table:
             print("PASS" if why is None else "FAIL: " + why)
