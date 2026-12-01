@@ -563,6 +563,24 @@ class LookGuard(unittest.TestCase):
         self.assertEqual(r["steps"][2]["result"]["result"], "arrived")
         self.assertEqual(r["stop"], "report")
 
+    def test_only_go_to_and_report_wait_for_the_look(self):
+        """avoid and reopen can come first: the mission text may close a zone."""
+        w, r = self.go([call("avoid", zone="south_center"),
+                        call("reopen", zone="south_center"), call("look"),
+                        call("report", text="x")])
+        self.assertEqual([s["result"]["result"] for s in r["steps"][:2]],
+                         ["zone_avoided", "zone_reopened"],
+                         "refuse only go_to and report before a look (Q2.3)")
+        self.assertEqual(r["stop"], "report")
+
+    def test_off_when_require_look_is_false(self):
+        """The other guards' tests run without it: check self.require_look."""
+        w = FakeWorld("A", {}, missions.EMPTY)
+        r = direct("m", w, scripted([call("go_to", station="B"),
+                                     call("report", text="x")]), require_look=False)
+        self.assertEqual((w.stations_reached(), r["stop"]), (["B"], "report"),
+                         "with require_look=False nothing waits for a look (Q2.3)")
+
     def test_must_look_after_each_arrival(self):
         w, r = self.go([call("look"), call("go_to", station="B"),
                         call("go_to", station="C"), call("report", text="x")])

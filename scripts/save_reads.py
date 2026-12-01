@@ -22,7 +22,7 @@ a = ap.parse_args()
 think = {"model-default": None, "on": True, "off": False}[a.thinking]
 model = loop.HttpModel(0.0, 0, a.url, a.model, a.max_tokens, think)
 reads = {}
-for f in sorted(glob.glob(missions.PHOTOS + "*.png") + glob.glob(missions.IMAGES + "/*.png")):
+for f in sorted(glob.glob(missions.PHOTOS + "*.png")):
     reads[os.path.basename(f)] = loop.read_photo(f, model)
 json.dump(reads, open(a.out, "w"), indent=1)
 exp = {"card1": "GO TO STATION D", "card2": "IF BLUE GO TO D ELSE E",
