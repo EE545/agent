@@ -73,7 +73,8 @@
       <param name="overshoot_m" value="$(arg overshoot_m)"/>
       <param name="max_link_pause_s" value="$(arg max_link_pause_s)"/>
       <param name="remote_planner" value="$(eval '/car/plan_server/plan' if remote_planning else '')"/>
-      <param name="log_dir" value="~/agent_logs/sim"/>
+      <!-- The car-side log goes next to the run file: runs/<id>.jsonl beside runs/<id>.json. -->
+      <param name="log_dir" value="$(find agent)/runs"/>
       <param name="particles_topic" value="$(eval '/car/particle_filter/particles' if pf else '')"/>
     </node>
   </group>

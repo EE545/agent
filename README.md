@@ -12,7 +12,7 @@ Clone this repository into your course workspace and build:
 
 ```
 cd ~/mushr_ws/src/mushr545
-git clone <your-agent-repo> agent
+git clone https://github.com/EE545/agent.git agent
 cd ~/mushr_ws && catkin build
 source ~/mushr_ws/devel/setup.bash
 ```

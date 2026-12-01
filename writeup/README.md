@@ -4,7 +4,8 @@ Team members:
 
 Answer each item below; the handout's Deliverables section says what each needs.
 Put figures (screenshots) in this folder and link them, e.g. `![detour](detour.png)`.
-Commit `results/` (Q3.1, Q3.2) and `runs/` (Q4.1): staff rerun the tools on those files.
+Keep `results/` (Q3.1, Q3.2) and `runs/` (Q4.1) in this folder: they go in your
+submission zip, and staff rerun the tools on those files.
 
 ## Q3.1: Rules
 

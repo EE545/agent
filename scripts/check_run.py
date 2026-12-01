@@ -10,8 +10,9 @@ drive through a truly closed zone, as grade_log.py finds it.
 A run is a mission id (looked up in the package's runs/) or a path. Runs saved
 with --mission carry their mission name and half; for others give --mission
 and --half. The car log is <id>.jsonl next to the run file, else in
---car-log-dir (default ~/agent_logs/sim, where sim.launch writes it); on the
-real car it is ~/catkin_ws/agent_logs on the car. --table prints one Markdown row
+--car-log-dir. In sim it is next to the run already (sim.launch writes it to
+the package's runs/); after a floor run, copy it from ~/catkin_ws/agent_logs on
+the car into runs/. --table prints one Markdown row
 per run; --copy DIR copies each run and its car log into DIR, where check_run.py
 finds them again.
 
@@ -160,7 +161,7 @@ def main():
     ap.add_argument("--half", choices=("west", "east"),
                     help="for runs saved without a half")
     ap.add_argument("--car-log", help="the car's <mission_id>.jsonl (one run only)")
-    ap.add_argument("--car-log-dir", default="~/agent_logs/sim",
+    ap.add_argument("--car-log-dir", default=os.path.join(PKG, "runs"),
                     help="where to look for <id>.jsonl (default: %(default)s)")
     ap.add_argument("--table", action="store_true",
                     help="print a Markdown table, one row per run, instead of the steps")
