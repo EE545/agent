@@ -8,7 +8,10 @@ import base64
 import collections
 import json
 import math
+import socket
 import time
+import http.client
+import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
@@ -85,9 +88,19 @@ def system_prompt(style, info):
     return prompt + DIRECT_EXTRA if style == "direct" else prompt
 
 
+# Model server replies worth retrying: busy (429: too many requests in flight,
+# often other teams' evals) or briefly unavailable.
+RETRY_STATUS = (429, 502, 503, 504)
+
+
 class HttpModel(object):
+    """Calls the model server. Retries for up to retry_s seconds when the
+    server is busy or the connection drops (tunnel restart, Wi-Fi), then
+    raises the last error."""
+
     def __init__(self, temperature=0.3, seed=0, url=URL, model=MODEL,
-                 max_tokens=MAX_TOKENS, thinking=False, api_key=API_KEY):
+                 max_tokens=MAX_TOKENS, thinking=False, api_key=API_KEY,
+                 retry_s=60.0):
         self.api_key = api_key
         self.temperature = temperature
         self.seed = seed
@@ -95,8 +108,34 @@ class HttpModel(object):
         self.model = model
         self.max_tokens = max_tokens
         self.thinking = thinking
+        self.retry_s = retry_s
+        self.retries = 0     # total retries so far, for reports
+        self.sleep = time.sleep
+        self.clock = time.monotonic
 
     def __call__(self, messages):
+        start = self.clock()
+        delay = 1.0
+        while True:
+            try:
+                return self._call(messages)
+            except urllib.error.HTTPError as e:
+                if e.code not in RETRY_STATUS:
+                    raise
+                err = e
+            except (urllib.error.URLError, ConnectionError,
+                    http.client.HTTPException) as e:
+                if isinstance(getattr(e, "reason", None), socket.timeout):
+                    raise  # it already waited the full timeout
+                err = e
+            left = self.retry_s - (self.clock() - start)
+            if left <= 0:
+                raise err
+            self.retries += 1
+            self.sleep(min(delay, left))
+            delay = min(delay * 2, 8.0)
+
+    def _call(self, messages):
         body = {"model": self.model, "messages": messages, "seed": self.seed,
                 "temperature": self.temperature, "max_tokens": self.max_tokens}
         if self.thinking is not None:
