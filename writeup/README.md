@@ -51,10 +51,9 @@ not? Why? -->
 
 ## Demo
 
-<!-- The practice mission you ran on the car in real life: a link to the video,
-the run's runs/<id>.json, the car's log (~/catkin_ws/agent_logs/<id>.jsonl on the
-car), and the check_run.py output. -->
+<!-- The practice mission you ran on the car in real life: the check_run.py table,
+with the run and its car log in writeup/runs. Upload the video to Canvas. -->
 
 ## Extra credit (if you did it)
 
-<!-- Q5.1 and Q5.2 as asked in the handout. -->
+<!-- Q5.1 as asked in the handout. -->
