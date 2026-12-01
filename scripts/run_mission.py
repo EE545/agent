@@ -92,7 +92,9 @@ def main():
                     "sets its pose from it, so put the car there first")
     ap.add_argument("--sim-photos", action="store_true",
                     help="use recorded photos instead of the camera")
-    ap.add_argument("--out-dir", default="runs")
+    ap.add_argument("--out-dir", default=os.path.join(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))), "runs"),
+        help="where the run is saved (default: the package's runs/ folder)")
     ap.add_argument("--max-steps", type=int, default=loop.MAX_STEPS)
     ap.add_argument("--allow-car-planning", action="store_true",
                     help="run even if plan_server isn't up on the laptop")

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Read real floor photos many times and count what the model sees.
 
 Usage:

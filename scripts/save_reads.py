@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Save one read of every photo, so decision models see identical vision input."""
 import os as _os
 import sys as _sys

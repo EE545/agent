@@ -43,36 +43,26 @@ Reply with ONLY one JSON object, no other text:
 {{"remaining": "<mission steps not done yet>", "note": "<{note_help}>", "tool": "<name>", "args": {{...}}}}
 """
 
-# The starter rules students begin from (Q3.1): the reply format comes from
-# FORMAT, so this is rule 1 only.
-STARTER_RULES = """\
+# Q3.1: the rules at the end of the system prompt. Edit them. (The stations,
+# zones, tools and reply format come before them, from system_prompt.)
+COMMON_RULES = """\
 Rules:
 1. Do the mission's steps in order, and keep "remaining" up to date. Never call \
 report while a step remains, unless that step cannot be done.
 """
 
-# BEGIN QUESTION 3.1
-"*** REPLACE THIS LINE ***"
-COMMON_RULES = STARTER_RULES
-# END QUESTION 3.1
-
 DIRECT_EXTRA = """\
-8. A photo is attached only to the message right after look, and is then gone. \
+A photo is attached only to the message right after look, and is then gone. \
 In that reply, copy any sign text exactly into your note and describe any object \
 next to the sign. When you call look you have not seen anything yet, so the note \
 for that reply must not describe a sign.
 """
 
-# The starter read prompt (Q3.2).
-STARTER_READ_PROMPT = (
+# Q3.2: the one-shot prompt that reads a sign photo for look. Edit it.
+READ_PROMPT = (
     "Read the sign in this image and name the color of any object next to it. "
     "Reply with JSON only: "
     '{"sign_text": <text or null>, "object_color": <color or null>}.')
-
-# BEGIN QUESTION 3.2
-"*** REPLACE THIS LINE ***"
-READ_PROMPT = STARTER_READ_PROMPT
-# END QUESTION 3.2
 
 
 def system_prompt(style, info):
@@ -295,12 +285,17 @@ class Guards(object):
 
     def refuse(self, tool: str, args: Args, world) -> Optional[Result]:
         """Return an error result if this call must not run, else None."""
+        # Q2.3 goes first: a call refused for a missing look must not count
+        # as a repeat, and the model should hear "call look" before anything
+        # else. Leave it until you reach Q2.3.
         # BEGIN QUESTION 2.3
         "*** REPLACE THIS LINE ***"
         # END QUESTION 2.3
+        # Q2.1: count this call in self.repeats; refuse it past MAX_REPEATS.
         # BEGIN QUESTION 2.1
         "*** REPLACE THIS LINE ***"
         # END QUESTION 2.1
+        # Q2.2: refuse a go_to that self.dead_ends says is blocked.
         # BEGIN QUESTION 2.2
         "*** REPLACE THIS LINE ***"
         # END QUESTION 2.2
@@ -308,13 +303,20 @@ class Guards(object):
 
     def update(self, tool: str, args: Args, world, before: Place,
                result: Result) -> None:
-        """After a tool ran. before: place(world) when it was called."""
-        # BEGIN QUESTION 2.2
-        "*** REPLACE THIS LINE ***"
-        # END QUESTION 2.2
-        # BEGIN QUESTION 2.3
-        "*** REPLACE THIS LINE ***"
-        # END QUESTION 2.3
+        """Given: keep the guards' state after a tool ran. before: place(world)
+        when it was called."""
+        # Remember every go_to result; DeadEnds ignores ones that can be retried.
+        if tool == "go_to" and isinstance(args.get("station"), str):
+            self.dead_ends.record(args["station"], before, world, result)
+        # The look guard's flag. Only an arrival at a new station clears it: a
+        # leg that stops short, or a 0 m leg to the station the car is at,
+        # doesn't. Any look sets it, even a failed capture, so a camera fault
+        # can't trap the agent.
+        if tool == "go_to" and result.get("result") == "arrived" \
+                and world.at != before:
+            self.looked = False
+        if tool == "look":
+            self.looked = True
 
 
 def run_mission(mission_text: str, world, model: Model, max_steps: int = MAX_STEPS,

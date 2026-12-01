@@ -74,7 +74,8 @@ class SavedRun(object):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("run", help="runs/<mission_id>.json from run_mission.py")
+    ap.add_argument("run", help="a run from run_mission.py: its path, or its mission id "
+                    "(looked up in the package's runs/ folder)")
     ap.add_argument("--mission", required=True, choices=ALL_NAMES)
     ap.add_argument("--car-log", help="the car's <mission_id>.jsonl")
     ap.add_argument("--half", default="west", choices=("west", "east"))
@@ -82,6 +83,9 @@ def main():
         os.path.dirname(os.path.abspath(__file__))), "config", "small_basement.yaml"))
     a = ap.parse_args()
 
+    if not os.path.isfile(a.run):
+        runs = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runs")
+        a.run = os.path.join(runs, a.run if a.run.endswith(".json") else a.run + ".json")
     saved = json.load(open(a.run))
     if a.mission in CHECKS:
         check, closed = CHECKS[a.mission]
