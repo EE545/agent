@@ -34,10 +34,10 @@ and `# END QUESTION x.y`. Replace the `"*** REPLACE THIS LINE ***"` lines.
 | Q1.1 | `parse_reply` | `python3 test/test_loop.py ParseReply` |
 | Q1.2 | `execute` | `python3 test/test_loop.py Execute` |
 | Q1.3 | `run_mission` | `python3 test/test_loop.py RunMission` |
-| Q2.1, Q2.2 | `Guards.refuse`, `DeadEnds` | `python3 test/test_loop.py Guards` |
-| Q2.3 | the look guard in `Guards` | `python3 test/test_loop.py LookGuard` |
-| Q3.1 | `COMMON_RULES` (starts as `STARTER_RULES`) | `scripts/run_eval.py` |
-| Q3.2 | `READ_PROMPT` (starts as `STARTER_READ_PROMPT`) | `scripts/floor_reads.py` |
+| Q2.1 | the repeat guard in `Guards.refuse` | `python3 test/test_loop.py RepeatGuard` |
+| Q2.2 | the look guard in `Guards` | `python3 test/test_loop.py LookGuard` |
+| Q3.1 | `READ_PROMPT` (starts as `STARTER_READ_PROMPT`) | `scripts/floor_reads.py` |
+| Q3.2 | `COMMON_RULES` (starts as `STARTER_RULES`) | `scripts/run_eval.py` |
 
 Run all the tests with `python3 -m unittest discover -s test`.
 
@@ -52,4 +52,8 @@ python3 scripts/run_mission.py --start A "Look for a sign here before you leave.
 
 # check a saved run against the mission's rules
 python3 scripts/check_run.py runs/<id>.json
+
+# lay out a practice mission on the floor, or start your own mission file
+python3 scripts/mission_setup.py W1
+python3 scripts/mission_setup.py W1 --save my_mission.yaml
 ```

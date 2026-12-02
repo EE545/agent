@@ -46,7 +46,7 @@ Reply with ONLY one JSON object, no other text:
 {{"remaining": "<mission steps not done yet>", "note": "<{note_help}>", "tool": "<name>", "args": {{...}}}}
 """
 
-# Q3.1: the rules at the end of the system prompt. Edit them. (The stations,
+# Q3.2: the rules at the end of the system prompt. Edit them. (The stations,
 # zones, tools and reply format come before them, from system_prompt.)
 COMMON_RULES = """\
 Rules:
@@ -61,7 +61,7 @@ next to the sign. When you call look you have not seen anything yet, so the note
 for that reply must not describe a sign.
 """
 
-# Q3.2: the one-shot prompt that reads a sign photo for look. Edit it.
+# Q3.1: the one-shot prompt that reads a sign photo for look. Edit it.
 READ_PROMPT = (
     "Read the sign in this image and name the color of any object next to it. "
     "Reply with JSON only: "
@@ -255,22 +255,17 @@ def place(world) -> Place:
 
 
 class DeadEnds(object):
-    """go_to calls that can't succeed until something changes. Given: you use
-    it from Guards in Q2.2.
+    """go_to calls that can't succeed until something changes. Given, and used
+    by the given dead-end guard in Guards.refuse.
 
     Only results with "retryable": false count. A call is ruled out when:
     - it already failed from the same place with the same zones avoided, or
-    - the station has returned "no path" NO_PATH_LIMIT times with these zones,
-      from any places, or
+    - the station has returned "no path" with these zones, from any place, or
     - the pose was lost, or the leg was cancelled or lost its link: a person
       or the watchdog stopped the car, so no more driving this mission.
-
-    "no path" depends on the start pose as well as the zones, so a retry from
-    another station could in principle plan. The instructor chose the strict
-    rule anyway (2026-11-18): with a limit of 2, the model toured other
-    stations "to investigate" before retrying in about 2% of runs. A zone
-    change (avoid or reopen) always lifts the block.
-    """
+    A zone change (avoid or reopen) lifts the first two."""
+    # "no path" also depends on the start, so a retry from elsewhere could
+    # plan; the strict rule stops the model touring stations "to investigate".
 
     def __init__(self):
         self.calls = set()          # (station, place, zones)
@@ -324,20 +319,23 @@ class Guards(object):
 
     def refuse(self, tool: str, args: Args, world) -> Optional[Result]:
         """Return an error result if this call must not run, else None."""
-        # Q2.3 goes first: a call refused for a missing look must not count
+        # Q2.2 goes first: a call refused for a missing look must not count
         # as a repeat, and the model should hear "call look" before anything
-        # else. Leave it until you reach Q2.3.
-        # BEGIN QUESTION 2.3
+        # else. Leave it until you reach Q2.2.
+        # BEGIN QUESTION 2.2
         "*** REPLACE THIS LINE ***"
-        # END QUESTION 2.3
+        # END QUESTION 2.2
         # Q2.1: count this call in self.repeats; refuse it past MAX_REPEATS.
         # BEGIN QUESTION 2.1
         "*** REPLACE THIS LINE ***"
         # END QUESTION 2.1
-        # Q2.2: refuse a go_to that self.dead_ends says is blocked.
-        # BEGIN QUESTION 2.2
-        "*** REPLACE THIS LINE ***"
-        # END QUESTION 2.2
+        # Given: the dead-end guard. A station that isn't a string is left
+        # to execute to reject.
+        if tool == "go_to" and isinstance(args.get("station"), str) and \
+                self.dead_ends.blocked(args["station"], world):
+            return {"result": "error", "detail": (
+                "this go_to already failed with retryable false, and nothing "
+                "has changed since; change something first, or call report")}
         return None
 
     def update(self, tool: str, args: Args, world, before: Place,
@@ -367,7 +365,7 @@ def run_mission(mission_text: str, world, model: Model, max_steps: int = MAX_STE
     "step_limit" or "server_error: ..."), "bad_replies", "truncated",
     "max_prompt_tokens", "mean_seconds" and "model_calls".
 
-    You fill in the three numbered parts; the rest is given. The handout's
+    You fill in the two numbered parts; the rest is given. The handout's
     "How the Agent Works" describes history and the two look styles.
 
     style: "split" (default) or "direct", how a look photo reaches the model.
@@ -399,8 +397,9 @@ def run_mission(mission_text: str, world, model: Model, max_steps: int = MAX_STE
         photo = None
         start = time.time()
 
-        # 1. Call the model with send, stop with "server_error: ..." if the
-        #    call raises. If successful, add its reply to history.
+        # 1. Call the model: text, prompt_tokens, finish = model(send). If it
+        #    raises, set stop to "server_error: <message>" and break. Otherwise
+        #    add its reply to history.
         # BEGIN QUESTION 1.3
         "*** REPLACE THIS LINE ***"
         # END QUESTION 1.3
@@ -408,8 +407,9 @@ def run_mission(mission_text: str, world, model: Model, max_steps: int = MAX_STE
         max_prompt = max(max_prompt, prompt_tokens)
         truncated += finish == "length"
 
-        # 2. Parse the reply. On ValueError: count it, record it in steps, tell
-        #    the model what to fix, and go on to the next step.
+        # 2. Parse the reply: remaining, note, tool, args = parse_reply(text).
+        #    On ValueError: count it, record it in steps, tell the model what
+        #    to fix, and continue with the next step of the loop.
         # BEGIN QUESTION 1.3
         "*** REPLACE THIS LINE ***"
         # END QUESTION 1.3
@@ -439,13 +439,12 @@ def run_mission(mission_text: str, world, model: Model, max_steps: int = MAX_STE
             stop = "report"
             break
 
-        # 3. Add the result to history as a user message in this format:
-        #        Result: <json.dumps(result)>
-        #        Mission: <mission_text>
-        #        Car at: <position(world)>. Avoided zones: <zones>.
-        # BEGIN QUESTION 1.3
-        "*** REPLACE THIS LINE ***"
-        # END QUESTION 1.3
+        # Given: the result goes back with reminders of the mission, where the
+        # car is and which zones are avoided.
+        history.append({"role": "user", "content": (
+            "Result: {}\nMission: {}\nCar at: {}. Avoided zones: {}.".format(
+                json.dumps(result), mission_text, position(world),
+                ", ".join(sorted(world.avoided)) or "none"))})
     return {"steps": steps, "stop": stop, "bad_replies": bad_replies,
             "truncated": truncated, "max_prompt_tokens": max_prompt,
             "mean_seconds": sum(seconds) / len(seconds) if seconds else 0.0,

@@ -8,8 +8,9 @@ drive through a truly closed zone, as grade_log.py finds it.
     rosrun agent check_run.py <id> [<id> ...] [--table] [--copy DIR]
 
 A run is a mission id (looked up in the package's runs/) or a path. Runs saved
-with --mission carry their mission name and half; for others give --mission
-and --half. The car log is <id>.jsonl next to the run file, else in
+with --mission or --mission-file carry their mission and are graded by it. For
+a run started from a plain mission text, give --mission-file (or --mission and
+--half for a practice mission). The car log is <id>.jsonl next to the run file, else in
 --car-log-dir. In sim it is next to the run already (sim.launch writes it to
 the package's runs/); after a floor run, copy it from ~/catkin_ws/agent_logs on
 the car into runs/. --table prints one Markdown row
@@ -30,7 +31,7 @@ import argparse  # noqa: E402
 import json  # noqa: E402
 import shutil  # noqa: E402
 
-from agent import grading, missions as m  # noqa: E402
+from agent import grading, mission_file, missions as m  # noqa: E402
 from agent.transcript import print_steps  # noqa: E402
 
 CHECKS = {
@@ -102,12 +103,21 @@ def find_car_log(run_path, explicit, log_dir):
     return None
 
 
-def grade(run_path, saved, mission, half, car_log, config, verbose):
-    """FAIL reason or None (pass)."""
+def check_for(mission, half, spec):
+    """(check function, truly closed zones) for one run."""
+    if spec is not None:
+        return missions_check(spec)
     if mission in CHECKS:
-        check, closed = CHECKS[mission]
-    else:
-        check, closed = FLOOR[half][mission]
+        return CHECKS[mission]
+    return FLOOR[half][mission]
+
+
+def missions_check(spec):
+    return m.check_floor(dict(spec["check"])), list(spec.get("closed", []))
+
+
+def grade(run_path, saved, check, closed, half, car_log, config, verbose):
+    """FAIL reason or None (pass)."""
     crossed = False
     if car_log and closed:
         found = grading.crossings(grading.load_log(car_log),
@@ -160,6 +170,9 @@ def main():
                     help="for runs saved without a mission name")
     ap.add_argument("--half", choices=("west", "east"),
                     help="for runs saved without a half")
+    ap.add_argument("--mission-file",
+                    help="grade every run against this mission file (for runs started "
+                         "from a plain mission text)")
     ap.add_argument("--car-log", help="the car's <mission_id>.jsonl (one run only)")
     ap.add_argument("--car-log-dir", default=os.path.join(PKG, "runs"),
                     help="where to look for <id>.jsonl (default: %(default)s)")
@@ -174,6 +187,14 @@ def main():
     a = ap.parse_args()
     if a.car_log and len(a.runs) > 1:
         ap.error("--car-log is for one run; for several, use --car-log-dir")
+    given = None
+    if a.mission_file:
+        if a.mission:
+            ap.error("give --mission or --mission-file, not both")
+        try:
+            given = mission_file.load(a.mission_file)
+        except (OSError, ValueError) as err:
+            ap.error(str(err))
 
     rows, failed = [], 0
     for run in a.runs:
@@ -183,19 +204,24 @@ def main():
                      .format(path))
         with open(path) as f:
             saved = json.load(f)
-        mission = saved.get("mission_name") or a.mission
-        half = saved.get("half") or a.half or "west"
-        if not mission:
-            ap.error("{} has no mission name (saved without --mission): pass --mission"
-                     .format(os.path.basename(path)))
-        if mission not in CHECKS and mission not in FLOOR[half]:
-            ap.error("{} is a mission for the other half; pass --half".format(mission))
+        spec = given or saved.get("mission_spec")
+        if spec is not None:
+            mission, half = spec["name"], spec["half"]
+        else:
+            mission = saved.get("mission_name") or a.mission
+            half = saved.get("half") or a.half or "west"
+            if not mission:
+                ap.error("{} has no mission (started from a mission text): pass "
+                         "--mission-file".format(os.path.basename(path)))
+            if mission not in CHECKS and mission not in FLOOR[half]:
+                ap.error("{} is a mission for the other half; pass --half".format(mission))
+        check, closed = check_for(mission, half, spec)
         car_log = find_car_log(path, a.car_log, a.car_log_dir)
         mid = os.path.splitext(os.path.basename(path))[0]
         if not a.table:
             print("{}  {} ({} half)  car log: {}".format(mid, mission, half,
                                                          car_log or "none found"))
-        why = grade(path, saved, mission, half, car_log, a.config,
+        why = grade(path, saved, check, closed, half, car_log, a.config,
                     not a.table and not a.details)
         if a.details and not a.table:
             details(saved, car_log, a.config, half)

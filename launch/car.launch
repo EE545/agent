@@ -5,6 +5,9 @@
      final/1_car_launch_ros_session.sh; that script stays as it is. -->
 <launch>
   <arg name="half" default="west"/>
+  <!-- Your controller from Assignment 3: mpc, pp (pure pursuit) or pid (pid needs
+       retuning: it left the path on its first sim leg, 2026-12-01). -->
+  <arg name="controller" default="mpc"/>
   <arg name="map" default="small_basement_v2.yaml"/>
   <!-- v2: the staff map with the north walls redrawn where lockers were removed (2026-11-24). -->
   <arg name="map_dir" default="$(find agent)/maps"/>
@@ -35,7 +38,7 @@
     <node pkg="agent" type="agent_service" name="agent_service" output="screen"
           args="--config $(find agent)/config/small_basement.yaml --half $(arg half) --map-dir $(arg map_dir)">
       <!-- The controller, built in process as control_node builds it (this year only). -->
-      <param name="type" value="mpc"/>
+      <param name="type" value="$(arg controller)"/>
       <param name="min_speed" value="$(arg min_speed)"/>
       <rosparam command="load" file="$(find control)/config/parameters.yaml"/>
       <rosparam command="load" file="$(find localization)/config/parameters.yaml"/>

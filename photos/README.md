@@ -1,7 +1,7 @@
 # Photos
 
 Camera photos of the sign cards, used by `look()` in the fake car and in the sim,
-and by `floor_reads.py` to score your read prompt (Q3.2).
+and by `floor_reads.py` to score your read prompt (Q3.1).
 
 | Folder | What it holds |
 |---|---|

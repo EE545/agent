@@ -551,6 +551,7 @@ def check_floor(spec):
             return bad[0]
         if not ended_at(w, spec["end"]):
             return "ended at {}, expected {}".format(w.at, spec["end"])
+    check.spec = spec  # for mission files (mission_file.py)
     return check
 
 
@@ -626,11 +627,12 @@ def floor(layout_name):
 
 def practice(name):
     """A floor practice mission (W1, W2, W3, E1, E1b, E2) as plain data:
-    {"name", "half", "text", "start", "truly_closed", "cards"}, where cards is
-    {station: (card number, cone colour or None)} from agent.cards."""
+    {"name", "half", "text", "start", "truly_closed", "cards", "check"}, where
+    cards is {station: (card number, cone colour or None)} from agent.cards and
+    check is the check_floor spec."""
     from agent import cards
     for half in ("west", "east"):
-        for n, text, kw, _check, _v in floor(half):
+        for n, text, kw, check, _v in floor(half):
             if n != name or n.startswith("s_"):
                 continue
             table = {}
@@ -640,7 +642,8 @@ def practice(name):
                     raise ValueError("{}: no card reads {!r}".format(name, read["sign_text"]))
                 table[station] = (card, read.get("object_color"))
             return dict(name=name, half=half, text=text, start=kw["start"],
-                        truly_closed=list(kw.get("truly_closed", ())), cards=table)
+                        truly_closed=list(kw.get("truly_closed", ())), cards=table,
+                        check=dict(check.spec))
     raise KeyError(name)
 
 

@@ -4,6 +4,9 @@
      Usage: roslaunch agent sim.launch half:=west [noisy:=true] -->
 <launch>
   <arg name="half" default="west"/>
+  <!-- Your controller from Assignment 3: mpc, pp (pure pursuit) or pid (pid needs
+       retuning: it left the path on its first sim leg, 2026-12-01). -->
+  <arg name="controller" default="mpc"/>
   <arg name="noisy" default="false"/>
   <!-- Deadman off by default in sim. With it on, something must publish sensor_msgs/Joy
        on /car/teleop/joy with R1 (button 5) held, e.g. tools/fake_joy.py. -->
@@ -59,7 +62,7 @@
     <node pkg="agent" type="agent_service" name="agent_service" output="screen"
           args="--config $(find agent)/config/small_basement.yaml --half $(arg half) --map-dir $(find agent)/maps">
       <!-- The controller, built in process as control_node builds it. -->
-      <param name="type" value="mpc"/>
+      <param name="type" value="$(arg controller)"/>
       <param name="min_speed" value="$(arg min_speed)"/>
       <param name="planning_budget_s" value="$(arg planning_budget_s)"/>
       <rosparam command="load" file="$(find control)/config/parameters.yaml"/>

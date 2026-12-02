@@ -158,7 +158,8 @@ class RunMission(unittest.TestCase):
 
     def test_bad_replies_never_crash_the_loop(self):
         """Every bad reply is sent back to the model; none raises.
-        The guards (Q2) are switched off here; Guards tests them."""
+        The guards (Q2) are switched off here; RepeatGuard, DeadEndGuard and
+        LookGuard test them."""
         w = FakeWorld("A", {}, missions.EMPTY)
         replies = BAD_REPLIES + [call("report", text="done")]
         with mock.patch.object(loop.Guards, "refuse", return_value=None), \
@@ -433,8 +434,8 @@ class Execute(unittest.TestCase):
         self.assertEqual((result["result"], photo), ("mission_ended", None))
 
 
-class Guards(unittest.TestCase):
-    """Q2.1 and Q2.2: the repeat guard and the dead-end guard."""
+class RepeatGuard(unittest.TestCase):
+    """Q2.1: the repeat guard."""
 
     def test_third_identical_call_is_refused(self):
         # "stuck" can be retried, so only the repeat guard stops the third try.
@@ -448,9 +449,49 @@ class Guards(unittest.TestCase):
         w = FakeWorld("A", {"A": {"sign_text": "ORANGE", "object_color": None}}, missions.EMPTY)
         r = loop.run_mission("m", w, scripted(
             [call("look")] * 3 + [call("report", text="x")]), style="split",
-            require_look=False)  # the look guard (Q2.3) would let the 3rd look through
+            require_look=False)  # the look guard (Q2.2) would let the 3rd look through
         self.assertEqual(r["steps"][2]["result"]["result"], "error")
         self.assertEqual(r["stop"], "report")
+
+    def test_report_is_never_refused(self):
+        g, w = loop.Guards(require_look=False), FakeWorld("A", {}, missions.EMPTY)
+        for _ in range(loop.MAX_REPEATS + 2):
+            self.assertIsNone(g.refuse("report", {"text": "x"}, w),
+                              "report is never refused by the repeat guard (Q2.1)")
+
+    def test_bad_arguments_do_not_crash_the_guards(self):
+        """refuse and update see every call before execute rejects it."""
+        w = FakeWorld("A", {}, missions.EMPTY, failures={"E": ["no_path_always"]})
+        replies = ([call("go_to", station="E")] + BAD_REPLIES * 3 +
+                   [call("report", text="done")])
+        r = no_crash(self, direct, "m", w, scripted(replies), max_steps=len(replies),
+                     why=" (if RunMission passes, look at refuse and update, Q2)")
+        self.assertEqual((r["stop"], w.at), ("report", "A"))
+
+    def go_split(self, photos, replies):
+        w = FakeWorld("A", photos, missions.EMPTY)
+        return w, loop.run_mission("m", w, scripted(replies), style="split",
+                                   require_look=False)
+
+    def test_a_sign_loop_is_cut_on_the_third_lap(self):
+        sign = {"D": {"sign_text": "GO TO C", "object_color": None}}
+        lap = [call("go_to", station="D"), call("look"), call("go_to", station="C")]
+        w, r = self.go_split(sign, lap * 3 + [call("go_to", station="A"),
+                                        call("report", text="x")])
+        self.assertEqual(w.stations_reached(), ["D", "C", "D", "C", "D", "A"])
+        self.assertEqual(r["steps"][8]["result"]["result"], "error")
+
+    def test_one_leg_again_is_allowed_to_recover(self):
+        """Back at A by mistake, it must be able to drive A -> B again."""
+        w, r = self.go_split({}, [call("go_to", station="B"), call("go_to", station="E"),
+                            call("go_to", station="A"), call("go_to", station="B"),
+                            call("report", text="x")])
+        self.assertEqual(w.stations_reached(), ["B", "E", "A", "B"])
+
+
+class DeadEndGuard(unittest.TestCase):
+    """The given dead-end guard (DeadEnds and its use in Guards). Only the
+    loop test needs your code (Q1.3)."""
 
     def test_dead_end_after_no_path(self):
         d = loop.DeadEnds()
@@ -481,39 +522,22 @@ class Guards(unittest.TestCase):
         self.assertFalse(d.blocked("E", w))
 
     def test_the_loop_uses_the_dead_end_guard(self):
-        """Q2.2: Guards must record each go_to and refuse a blocked one. The
-        DeadEnds tests above check the given class, not your calls to it."""
+        """Guards records each go_to and refuses a blocked one."""
         w = FakeWorld("A", {}, missions.EMPTY, failures={"E": ["no_path_always"]})
         r = direct("m", w, scripted([call("go_to", station="E"),
                                      call("go_to", station="E"),
                                      call("report", text="no path to E")]))
         self.assertEqual(len(w.tools_called("go_to")), 1,
                          "the second go_to E (no path, nothing changed) should "
-                         "be refused before it reaches the car: call "
-                         "dead_ends.record in update and dead_ends.blocked in "
-                         "refuse (Q2.2)")
+                         "be refused before it reaches the car (the given "
+                         "dead-end guard in refuse)")
         self.assertEqual(r["steps"][1]["result"]["result"], "error")
         w = FakeWorld("A", {}, missions.EMPTY, failures={"E": ["lost_pose"]})
         direct("m", w, scripted([call("go_to", station="E"),
                                  call("go_to", station="B"),
                                  call("report", text="lost")]))
         self.assertEqual(len(w.tools_called("go_to")), 1,
-                         "after lost_pose no go_to should reach the car (Q2.2)")
-
-    def test_report_is_never_refused(self):
-        g, w = loop.Guards(require_look=False), FakeWorld("A", {}, missions.EMPTY)
-        for _ in range(loop.MAX_REPEATS + 2):
-            self.assertIsNone(g.refuse("report", {"text": "x"}, w),
-                              "report is never refused by the repeat guard (Q2.1)")
-
-    def test_bad_arguments_do_not_crash_the_guards(self):
-        """refuse and update see every call before execute rejects it."""
-        w = FakeWorld("A", {}, missions.EMPTY, failures={"E": ["no_path_always"]})
-        replies = ([call("go_to", station="E")] + BAD_REPLIES * 3 +
-                   [call("report", text="done")])
-        r = no_crash(self, direct, "m", w, scripted(replies), max_steps=len(replies),
-                     why=" (if RunMission passes, look at refuse and update, Q2)")
-        self.assertEqual((r["stop"], w.at), ("report", "A"))
+                         "after lost_pose no go_to should reach the car")
 
     def test_no_more_driving_after_a_stop(self):
         for outcome in ("cancelled", "link_lost", "lost_pose"):
@@ -523,29 +547,8 @@ class Guards(unittest.TestCase):
             self.assertTrue(d.blocked("B", w), outcome)
 
 
-    def go_split(self, photos, replies):
-        w = FakeWorld("A", photos, missions.EMPTY)
-        return w, loop.run_mission("m", w, scripted(replies), style="split",
-                                   require_look=False)
-
-    def test_a_sign_loop_is_cut_on_the_third_lap(self):
-        sign = {"D": {"sign_text": "GO TO C", "object_color": None}}
-        lap = [call("go_to", station="D"), call("look"), call("go_to", station="C")]
-        w, r = self.go_split(sign, lap * 3 + [call("go_to", station="A"),
-                                        call("report", text="x")])
-        self.assertEqual(w.stations_reached(), ["D", "C", "D", "C", "D", "A"])
-        self.assertEqual(r["steps"][8]["result"]["result"], "error")
-
-    def test_one_leg_again_is_allowed_to_recover(self):
-        """Back at A by mistake, it must be able to drive A -> B again."""
-        w, r = self.go_split({}, [call("go_to", station="B"), call("go_to", station="E"),
-                            call("go_to", station="A"), call("go_to", station="B"),
-                            call("report", text="x")])
-        self.assertEqual(w.stations_reached(), ["B", "E", "A", "B"])
-
-
 class LookGuard(unittest.TestCase):
-    """Q2.3. Rule 1 in code: no go_to or report until look since the last arrival."""
+    """Q2.2. Rule 1 in code: no go_to or report until look since the last arrival."""
 
     def go(self, replies, **kw):
         w = FakeWorld("A", {}, missions.EMPTY, **kw)
@@ -570,7 +573,7 @@ class LookGuard(unittest.TestCase):
                         call("report", text="x")])
         self.assertEqual([s["result"]["result"] for s in r["steps"][:2]],
                          ["zone_avoided", "zone_reopened"],
-                         "refuse only go_to and report before a look (Q2.3)")
+                         "refuse only go_to and report before a look (Q2.2)")
         self.assertEqual(r["stop"], "report")
 
     def test_off_when_require_look_is_false(self):
@@ -579,7 +582,7 @@ class LookGuard(unittest.TestCase):
         r = direct("m", w, scripted([call("go_to", station="B"),
                                      call("report", text="x")]), require_look=False)
         self.assertEqual((w.stations_reached(), r["stop"]), (["B"], "report"),
-                         "with require_look=False nothing waits for a look (Q2.3)")
+                         "with require_look=False nothing waits for a look (Q2.2)")
 
     def test_must_look_after_each_arrival(self):
         w, r = self.go([call("look"), call("go_to", station="B"),

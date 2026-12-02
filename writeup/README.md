@@ -7,20 +7,20 @@ Put figures (screenshots) in this folder and link them, e.g. `![detour](detour.p
 Keep `results/` (Q3.1, Q3.2) and `runs/` (Q4.1) in this folder: they go in your
 submission zip, and staff rerun the tools on those files.
 
-## Q3.1: Rules
+## Q3.1: Read prompt
+
+<!-- Paste what floor_reads.py --compare reads_first.json reads_final.json prints
+(writeup/results/). -->
+
+<!-- Two misreads from its lists, and your explanation of each. -->
+
+## Q3.2: Rules
 
 <!-- Paste the run_eval.py --compare table for main_first, main_final,
 holdout_first and holdout_final (writeup/results/). -->
 
 <!-- Two rules you added. For each: the rule, and the --show --mission output of
 the failure that motivated it. -->
-
-## Q3.2: Read prompt
-
-<!-- Paste what floor_reads.py --compare reads_first.json reads_final.json prints
-(writeup/results/). -->
-
-<!-- Two misreads from its lists, and your explanation of each. -->
 
 ## Q4.1: Practice missions in sim
 

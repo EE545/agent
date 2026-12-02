@@ -21,6 +21,10 @@ table, and with --sim-photos a floor photo of the card at each station:
 
     rosrun agent run_mission.py --mission W1 --sim-photos
 
+Your own mission works the same from a mission file (mission_setup.py makes
+one): rosrun agent run_mission.py --mission-file my_mission.yaml --sim-photos
+The run file keeps the mission, so check_run.py grades it.
+
 look() captures a frame from the car's camera by default. --sim-photos uses
 recorded photos instead (for the sim, which has no camera). Ctrl-C cancels
 the current leg on the car. Each run is saved as JSON in --out-dir, also
@@ -95,15 +99,20 @@ class Printing(object):
 
 
 def resolve(ap, a):
-    """(mission text, start, practice mission or None) from the arguments."""
-    from agent import missions
-    if a.mission:
+    """(mission text, start, mission dict from mission_file or None)."""
+    from agent import mission_file, missions
+    if a.mission and a.mission_file:
+        ap.error("give --mission or --mission-file, not both")
+    if a.mission or a.mission_file:
         if a.text:
-            ap.error("give a mission text or --mission NAME, not both")
+            ap.error("give a mission text or a mission, not both")
         try:
-            m = missions.practice(a.mission)
+            m = (mission_file.load(a.mission_file) if a.mission_file
+                 else mission_file.from_practice(a.mission))
         except KeyError:
             ap.error("--mission must be one of {}".format(", ".join(missions.PRACTICE)))
+        except (OSError, ValueError) as err:
+            ap.error(str(err))
         if a.start and a.start != m["start"]:
             ap.error("{} starts at {}, not {}".format(m["name"], m["start"], a.start))
         return m["text"], m["start"], m
@@ -122,7 +131,9 @@ def sim_signs(practice, sim_photos, seed=None):
     from agent import sim_look
     if not (practice and sim_photos):
         return {}
-    signs, missing = sim_look.practice_signs(practice, random.Random(seed))
+    from agent import mission_file
+    signs, missing = sim_look.practice_signs(mission_file.as_practice(practice),
+                                             random.Random(seed))
     if missing:
         print("note: no floor photo of the card at {}; look() there returns its "
               "text".format(", ".join(missing)))
@@ -134,6 +145,7 @@ def main():
     ap.add_argument("text", nargs="?", help="the mission text (or use --mission)")
     ap.add_argument("--mission", help="a practice mission by name: W1, W2, W3 (west), "
                     "E1, E1b, E2 (east)")
+    ap.add_argument("--mission-file", help="your own mission (mission_setup.py makes one)")
     ap.add_argument("--start", help="start station (with --mission it comes from the "
                     "mission); the car sets its pose from it, so put the car there first")
     ap.add_argument("--sim-photos", action="store_true",
@@ -201,6 +213,7 @@ def main():
         json.dump({"mission": text, "start": start, "run": run,
                    "mission_name": practice and practice["name"],
                    "half": practice and practice["half"],
+                   "mission_spec": practice,
                    "seconds": round(time.time() - t0, 1),
                    "log": world.log, "legs": world.legs,
                    "report": world.report}, f, indent=1, default=str)
